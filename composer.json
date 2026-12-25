@@ -15,7 +15,7 @@
         "laravel/tinker": "^3.0",
         "livewire/livewire": "^4.0",
         "matanyadaev/laravel-eloquent-spatial": "^4.2",
-        "minishlink/web-push": "^8.0",
+        "minishlink/web-push": "^11.0",
         "opcodesio/log-viewer": "^3.14",
         "robsontenorio/mary": "^2.0",
         "spatie/laravel-translatable": "^6.6"
