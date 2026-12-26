@@ -14,7 +14,7 @@
         </x-dropdown>
     </div>
 
-    <div id="chart"></div>
+    <div id="chart" class="min-h-[350px]" wire:ignore x-ref="chart"></div>
 </div>
 
 @assets
@@ -24,6 +24,8 @@
 @script
 <script>
     Alpine.data('store_wait_group', () => {
+        let chart = null;
+
         return {
             options: {
                 series: [
@@ -90,14 +92,33 @@
                 this.show_chart();
 
                 $wire.on('update_chart', (wait_groups_by_hour) => {
-                    this.options.series[0].data = wait_groups_by_hour.value;
-                    this.show_chart();
+                    if (chart) {
+                        chart.updateSeries([{
+                            name: '輪候人數',
+                            data: wait_groups_by_hour.value
+                        }]);
+                    } else {
+                        this.options.series[0].data = wait_groups_by_hour.value;
+                        this.show_chart();
+                    }
                 });
+            },
+
+            destroy()
+            {
+                if (chart) {
+                    chart.destroy();
+                    chart = null;
+                }
             },
 
             show_chart()
             {
-                const chart = new ApexCharts(document.querySelector("#chart"), this.options);
+                if (chart) {
+                    chart.destroy();
+                }
+
+                chart = new ApexCharts(this.$refs.chart, this.options);
                 chart.render();
             },
         }
