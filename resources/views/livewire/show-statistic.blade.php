@@ -359,7 +359,34 @@
                 </div>
 
                 {{-- Sortable Table --}}
-                <div class="overflow-x-auto">
+                <div
+                    class="overflow-x-auto"
+                    x-data="{
+                        tipOpen: false,
+                        tipText: '',
+                        tipX: 0,
+                        tipY: 0,
+                        tipAbove: true,
+                        showTip(el) {
+                            const text = el.dataset.tipText || '';
+                            if (!text) return;
+                            const rect = el.getBoundingClientRect();
+                            const tipWidth = 256;
+                            const clampedX = Math.max(12, Math.min(window.innerWidth - tipWidth - 12, rect.left + (rect.width / 2) - (tipWidth / 2)));
+                            const showAbove = rect.top > 120;
+                            this.tipText = text;
+                            this.tipX = clampedX;
+                            this.tipY = showAbove ? rect.top - 8 : rect.bottom + 8;
+                            this.tipAbove = showAbove;
+                            this.tipOpen = true;
+                        },
+                        hideTip() {
+                            this.tipOpen = false;
+                        }
+                    }"
+                    x-on:scroll.window="hideTip()"
+                    x-on:scroll="hideTip()"
+                >
                     <table class="table table-sm sm:table-md">
                         <thead>
                             <tr class="text-xs text-base-content/70">
@@ -496,19 +523,20 @@
                                                         $rateLabel = $row['cutoff_frequency_rate'] !== null ? $row['cutoff_frequency_rate'].'%' : '—';
                                                         $lowSampleTip = "期內只有 {$row['evening_cutoff_days']} 日晚市停飛（停飛率 {$rateLabel}），未達最低門檻（最少 {$minCutoffSample} 日及停飛率 10%），平均停飛時間僅供參考，並會排於達標分店之後。";
                                                     @endphp
-                                                    <div
-                                                        class="tooltip tooltip-left before:max-w-60 before:whitespace-normal before:text-left before:leading-relaxed"
-                                                        data-tip="{{ $lowSampleTip }}"
+                                                    <button
+                                                        type="button"
+                                                        class="badge badge-ghost badge-xs cursor-help gap-0.5"
+                                                        data-tip-text="{{ $lowSampleTip }}"
+                                                        aria-label="{{ $lowSampleTip }}"
+                                                        x-on:mouseenter="showTip($el)"
+                                                        x-on:mouseleave="hideTip()"
+                                                        x-on:focus="showTip($el)"
+                                                        x-on:blur="hideTip()"
+                                                        x-on:click.stop="tipOpen && tipText === $el.dataset.tipText ? hideTip() : showTip($el)"
                                                     >
-                                                        <button
-                                                            type="button"
-                                                            class="badge badge-ghost badge-xs cursor-help gap-0.5"
-                                                            aria-label="{{ $lowSampleTip }}"
-                                                        >
-                                                            樣本不足
-                                                            <x-heroicon-o-information-circle class="h-3 w-3 opacity-70" />
-                                                        </button>
-                                                    </div>
+                                                        樣本不足
+                                                        <x-heroicon-o-information-circle class="h-3 w-3 opacity-70" />
+                                                    </button>
                                                 @endif
                                             </div>
                                             <div class="text-[11px] text-base-content/50">
@@ -553,6 +581,19 @@
                             @endforelse
                         </tbody>
                     </table>
+
+                    <template x-teleport="body">
+                        <div
+                            x-show="tipOpen"
+                            x-transition.opacity.duration.150ms
+                            x-cloak
+                            x-on:click.outside="hideTip()"
+                            role="tooltip"
+                            class="pointer-events-none fixed z-50 w-64 rounded-lg bg-neutral px-3 py-2 text-xs leading-relaxed text-neutral-content shadow-lg"
+                            x-bind:style="`left: ${tipX}px; top: ${tipY}px; transform: ${tipAbove ? 'translateY(-100%)' : 'translateY(0)'};`"
+                            x-text="tipText"
+                        ></div>
+                    </template>
                 </div>
             </div>
         </div>
