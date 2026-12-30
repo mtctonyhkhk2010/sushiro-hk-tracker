@@ -1,18 +1,15 @@
 <div wire:poll.10s x-data="storeSorting">
-    <div class="flex">
-        <div class="h-14 w-36 flex-none">
-
+    <div class="mb-2 flex items-center justify-between gap-2">
+        <div class="hidden h-12 sm:block sm:w-36 sm:flex-none"></div>
+        <div class="min-w-0 grow text-left sm:text-center">
+            <div class="text-lg font-bold leading-tight sm:text-xl">壽記追蹤器</div>
+            <div class="whitespace-nowrap text-xs tabular-nums text-base-content/60">更新時間: {{ now()->toDateTimeString() }}</div>
         </div>
-        <div class="text-xl text-center grow">
-            壽記追蹤器
-            <br>
-            <span class="text-xs">更新時間: {{ now()->toDateTimeString() }}</span>
-        </div>
-        <div class="flex h-14 w-36 flex-none items-center justify-end">
-            <x-theme-switcher size="btn-md" />
+        <div class="flex shrink-0 items-center justify-end gap-0.5 sm:w-36">
+            <x-theme-switcher size="btn-sm sm:btn-md" />
             <x-dropdown
                 icon="o-arrows-up-down"
-                class="btn-ghost btn-circle"
+                class="btn-ghost btn-circle btn-sm sm:btn-md"
                 right
                 aria-label="選擇分店排序方式"
                 title="分店排序"
@@ -33,9 +30,9 @@
                     data-testid="sort-by-distance"
                 />
             </x-dropdown>
-            <button class="btn btn-ghost btn-circle" wire:navigate href="/statistic" aria-label="查看統計數據">
-                <x-heroicon-o-calculator class="w-5 h-5" />
-            </button>
+            <a class="btn btn-ghost btn-circle btn-sm sm:btn-md" wire:navigate href="{{ route('statistic.index') }}" aria-label="查看統計數據">
+                <x-heroicon-o-calculator class="h-5 w-5" />
+            </a>
         </div>
     </div>
 
