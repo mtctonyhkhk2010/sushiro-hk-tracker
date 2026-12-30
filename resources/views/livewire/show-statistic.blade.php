@@ -387,12 +387,12 @@
                     x-on:scroll.window="hideTip()"
                     x-on:scroll="hideTip()"
                 >
-                    <table class="table table-sm sm:table-md">
+                    <table class="table table-sm sm:table-md [&_td]:px-2 [&_th]:px-2 sm:[&_td]:px-4 sm:[&_th]:px-4">
                         <thead>
-                            <tr class="text-xs text-base-content/70">
-                                <th class="w-16">排名</th>
-                                <th>分店</th>
-                                <th class="text-right">
+                            <tr class="whitespace-nowrap text-xs text-base-content/70">
+                                <th class="w-12 sm:w-16">排名</th>
+                                <th class="min-w-36 sm:min-w-44">分店</th>
+                                <th class="{{ in_array($mode, ['cutoff', 'efficiency'], true) ? 'hidden sm:table-cell ' : '' }}text-right">
                                     <button type="button" wire:click="sortBy('avg_wait_group')" class="inline-flex items-center gap-1 hover:text-primary">
                                         平均組數
                                         @if($sortColumn === 'avg_wait_group')
@@ -408,7 +408,7 @@
                                         @endif
                                     </button>
                                 </th>
-                                <th class="text-right">
+                                <th class="{{ $mode === 'cutoff' ? 'hidden sm:table-cell ' : '' }}text-right">
                                     <button type="button" wire:click="sortBy('avg_wait_time')" class="inline-flex items-center gap-1 hover:text-primary">
                                         平均等候
                                         @if($sortColumn === 'avg_wait_time')
@@ -424,7 +424,7 @@
                                         @endif
                                     </button>
                                 </th>
-                                <th class="text-right">
+                                <th class="{{ $mode === 'cutoff' ? '' : 'hidden sm:table-cell ' }}text-right">
                                     <button type="button" wire:click="sortBy('avg_cutoff_minutes')" class="inline-flex items-center gap-1 hover:text-primary">
                                         晚市停飛
                                         @if($sortColumn === 'avg_cutoff_minutes')
@@ -432,7 +432,7 @@
                                         @endif
                                     </button>
                                 </th>
-                                <th class="hidden text-right lg:table-cell">
+                                <th class="{{ $mode === 'efficiency' ? '' : 'hidden lg:table-cell ' }}text-right">
                                     <button type="button" wire:click="sortBy('mins_per_group')" class="inline-flex items-center gap-1 hover:text-primary">
                                         每組分鐘
                                         @if($sortColumn === 'mins_per_group')
@@ -452,8 +452,8 @@
                                     $sparkColor = $delta !== null && $delta > 10 ? '#f87171' : ($delta !== null && $delta < -10 ? '#34d399' : '#38bdf8');
                                 @endphp
                                 <tr wire:key="leaderboard-store-{{ $row['store_id'] }}" class="hover:bg-base-200/60">
-                                    <td class="tabular-nums">
-                                        <div class="flex items-center gap-1.5">
+                                    <td class="whitespace-nowrap tabular-nums">
+                                        <div class="flex items-center gap-1">
                                             <span class="font-bold {{ $row['rank'] <= 3 ? 'text-primary' : 'text-base-content/80' }}">
                                                 {{ $row['rank'] }}
                                             </span>
@@ -467,18 +467,18 @@
                                         </div>
                                     </td>
 
-                                    <td>
+                                    <td class="min-w-36 sm:min-w-44">
                                         <a wire:navigate href="{{ route('statistic.store', $row['store_id']) }}" class="group flex flex-col">
-                                            <span class="font-medium group-hover:text-primary group-hover:underline">
+                                            <span class="font-medium leading-snug group-hover:text-primary group-hover:underline">
                                                 {{ $row['name'] }}
                                             </span>
-                                            <span class="text-[11px] text-base-content/50">
+                                            <span class="whitespace-nowrap text-[11px] text-base-content/50">
                                                 {{ $row['region'] }} · {{ $row['days_tracked'] }} 日數據
                                             </span>
                                         </a>
                                     </td>
 
-                                    <td class="text-right tabular-nums">
+                                    <td class="{{ in_array($mode, ['cutoff', 'efficiency'], true) ? 'hidden sm:table-cell ' : '' }}whitespace-nowrap text-right tabular-nums">
                                         @if($row['avg_wait_group'] !== null)
                                             <div class="font-semibold">{{ number_format($row['avg_wait_group'], 1) }}</div>
                                             @if($effectiveCompare && $delta !== null)
@@ -491,11 +491,11 @@
                                         @endif
                                     </td>
 
-                                    <td class="hidden text-right tabular-nums md:table-cell">
+                                    <td class="hidden whitespace-nowrap text-right tabular-nums md:table-cell">
                                         {{ number_format($row['peak_wait_group']) }}
                                     </td>
 
-                                    <td class="text-right tabular-nums">
+                                    <td class="{{ $mode === 'cutoff' ? 'hidden sm:table-cell ' : '' }}whitespace-nowrap text-right tabular-nums">
                                         @if($row['avg_wait_time'] !== null)
                                             <div class="font-medium">{{ number_format($row['avg_wait_time'], 1) }} 分</div>
                                         @else
@@ -503,7 +503,7 @@
                                         @endif
                                     </td>
 
-                                    <td class="hidden text-right tabular-nums sm:table-cell">
+                                    <td class="hidden whitespace-nowrap text-right tabular-nums sm:table-cell">
                                         @if($row['quick_wait_rate'] !== null)
                                             <span class="badge badge-sm badge-soft {{ $row['quick_wait_rate'] >= 60 ? 'badge-success' : ($row['quick_wait_rate'] >= 30 ? 'badge-warning' : 'badge-error') }}">
                                                 {{ $row['quick_wait_rate'] }}%
@@ -513,7 +513,7 @@
                                         @endif
                                     </td>
 
-                                    <td class="text-right tabular-nums">
+                                    <td class="{{ $mode === 'cutoff' ? '' : 'hidden sm:table-cell ' }}whitespace-nowrap text-right tabular-nums">
                                         @if($row['avg_cutoff_formatted'])
                                             <div class="flex items-center justify-end gap-1 font-medium">
                                                 <span>{{ $row['avg_cutoff_formatted'] }}</span>
@@ -547,7 +547,7 @@
                                         @endif
                                     </td>
 
-                                    <td class="hidden text-right tabular-nums lg:table-cell">
+                                    <td class="{{ $mode === 'efficiency' ? '' : 'hidden lg:table-cell ' }}whitespace-nowrap text-right tabular-nums">
                                         @if($row['mins_per_group'] !== null)
                                             {{ number_format($row['mins_per_group'], 2) }}
                                         @else
