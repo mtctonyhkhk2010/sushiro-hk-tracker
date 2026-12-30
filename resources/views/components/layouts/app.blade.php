@@ -19,6 +19,52 @@
     <meta property="og:description"        content="香港壽記排隊情况" />
     <meta property="og:image"              content="/photo/queue.jpg" />
 
+    <script>
+        (() => {
+            const storageKey = 'sushiro-theme';
+
+            const resolveTheme = () => {
+                try {
+                    const saved = localStorage.getItem(storageKey);
+                    if (saved === 'light' || saved === 'dark') {
+                        return saved;
+                    }
+                } catch {}
+
+                return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+                    ? 'dark'
+                    : 'light';
+            };
+
+            const applyTheme = (theme, persist = false) => {
+                const normalized = theme === 'dark' ? 'dark' : 'light';
+                document.documentElement.setAttribute('data-theme', normalized);
+                document.documentElement.classList.toggle('dark', normalized === 'dark');
+
+                if (persist) {
+                    try {
+                        localStorage.setItem(storageKey, normalized);
+                    } catch {}
+                }
+
+                window.dispatchEvent(new CustomEvent('theme-changed', { detail: { theme: normalized } }));
+                return normalized;
+            };
+
+            window.sushiroTheme = {
+                current: () => document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+                apply: applyTheme,
+                toggle: () => applyTheme(document.documentElement.classList.contains('dark') ? 'light' : 'dark', true),
+            };
+
+            applyTheme(resolveTheme(), false);
+
+            document.addEventListener('livewire:navigated', () => {
+                applyTheme(resolveTheme(), false);
+            });
+        })();
+    </script>
+
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body class="min-h-screen font-sans antialiased bg-base-200/50 dark:bg-base-200">

@@ -1,7 +1,7 @@
 <div wire:poll.10s>
-    <div class="flex">
-        <div class="flex-none w-14 h-14 ">
-            <button class="btn btn-ghost btn-circle" wire:navigate href="/">
+    <div class="flex items-center">
+        <div class="flex h-14 w-24 flex-none items-center">
+            <button class="btn btn-ghost btn-circle" wire:navigate href="{{ route('tracker') }}" aria-label="返回首頁">
                 <x-heroicon-o-arrow-uturn-left class="w-5 h-5" />
             </button>
         </div>
@@ -10,13 +10,14 @@
             <br>
             <span class="text-xs">更新時間: {{ now()->toDateTimeString() }}</span>
         </div>
-        <div class="flex-none w-14 h-14 ">
+        <div class="flex h-14 w-24 flex-none items-center justify-end">
+            <x-theme-switcher size="btn-md" />
             @if(in_array($store->id, session('liked_stores', [])))
-                <button class="btn btn-ghost btn-circle" wire:click="unlike" >
+                <button class="btn btn-ghost btn-circle" wire:click="unlike" aria-label="取消置頂">
                     <x-heroicon-s-heart class="w-5 h-5" />
                 </button>
             @else
-                <button class="btn btn-ghost btn-circle" wire:click="like">
+                <button class="btn btn-ghost btn-circle" wire:click="like" aria-label="置頂分店">
                     <x-heroicon-o-heart class="w-5 h-5" />
                 </button>
             @endif

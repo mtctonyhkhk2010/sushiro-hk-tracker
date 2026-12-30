@@ -147,8 +147,10 @@ it('renders the analytics dashboard route and removes the old Autodesk test rout
     $this->get('/statistic')
         ->assertSuccessful()
         ->assertSeeLivewire(ShowStatistic::class)
-        ->assertSee('壽記數據分析');
+        ->assertSee('壽記數據分析')
+        ->assertSee('data-testid="theme-toggle"', false);
 
+    $this->get('/')->assertSuccessful()->assertSee('data-testid="theme-toggle"', false);
     $this->get('/test3d')->assertNotFound();
 });
 
@@ -187,7 +189,8 @@ it('ranks branches accurately across modes, enforces cutoff minimum samples, and
         ->and($lowSampleRow['quick_wait_rate'])->toBe(50.0);
 
     // Cutoff mode: busyStore #1 (19:20 with 7 cutoffs), NOT lowSampleCutoffStore (18:00 with only 1 cutoff!)
-    $component->call('setMode', 'cutoff');
+    $component->call('setMode', 'cutoff')
+        ->assertSee('未達最低門檻（最少 2 日及停飛率 10%）');
     $cutoffRows = $component->instance()->filteredLeaderboard();
     $lowSampleCutoffRow = collect($cutoffRows)->firstWhere('store_id', $lowSampleCutoffStore->id);
 

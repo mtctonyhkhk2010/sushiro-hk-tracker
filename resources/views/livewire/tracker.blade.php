@@ -1,6 +1,6 @@
 <div wire:poll.10s x-data="storeSorting">
     <div class="flex">
-        <div class="h-14 w-28 flex-none">
+        <div class="h-14 w-36 flex-none">
 
         </div>
         <div class="text-xl text-center grow">
@@ -8,7 +8,8 @@
             <br>
             <span class="text-xs">更新時間: {{ now()->toDateTimeString() }}</span>
         </div>
-        <div class="flex h-14 w-28 flex-none justify-end">
+        <div class="flex h-14 w-36 flex-none items-center justify-end">
+            <x-theme-switcher size="btn-md" />
             <x-dropdown
                 icon="o-arrows-up-down"
                 class="btn-ghost btn-circle"

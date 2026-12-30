@@ -49,6 +49,7 @@
                 <x-heroicon-o-queue-list class="h-4 w-4" />
                 即時排隊
             </a>
+            <x-theme-switcher />
         </div>
     </div>
 
@@ -578,7 +579,7 @@
 
 @script
 <script>
-    const isDarkTheme = () => window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const isDarkTheme = () => document.documentElement.classList.contains('dark');
     const chartTextColor = () => isDarkTheme() ? '#a6adbb' : '#4b5563';
     const chartGridColor = () => isDarkTheme() ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
     const escapeHtml = (str) => String(str ?? '')
@@ -688,12 +689,20 @@
             };
         };
 
+        let latestData = {};
+
         return {
             init() {
-                this.renderChart(readBranchPayload('heatmap'));
+                latestData = readBranchPayload('heatmap');
+                this.renderChart(latestData);
                 $wire.on('branch-analytics-updated', ({ payload }) => {
-                    if (payload?.heatmap) this.renderChart(payload.heatmap);
+                    if (payload?.heatmap) {
+                        latestData = payload.heatmap;
+                        this.renderChart(latestData);
+                    }
                 });
+                this._onThemeChanged = () => this.renderChart(latestData);
+                window.addEventListener('theme-changed', this._onThemeChanged);
             },
             renderChart(data) {
                 if (!this.$refs.chart || typeof ApexCharts === 'undefined') return;
@@ -702,6 +711,7 @@
                 chart.render();
             },
             destroy() {
+                if (this._onThemeChanged) window.removeEventListener('theme-changed', this._onThemeChanged);
                 if (chart) { chart.destroy(); chart = null; }
             },
         };
@@ -775,12 +785,20 @@
             };
         };
 
+        let latestData = {};
+
         return {
             init() {
-                this.renderChart(readBranchPayload('trend'));
+                latestData = readBranchPayload('trend');
+                this.renderChart(latestData);
                 $wire.on('branch-analytics-updated', ({ payload }) => {
-                    if (payload?.trend) this.renderChart(payload.trend);
+                    if (payload?.trend) {
+                        latestData = payload.trend;
+                        this.renderChart(latestData);
+                    }
                 });
+                this._onThemeChanged = () => this.renderChart(latestData);
+                window.addEventListener('theme-changed', this._onThemeChanged);
             },
             renderChart(data) {
                 if (!this.$refs.chart || typeof ApexCharts === 'undefined') return;
@@ -789,6 +807,7 @@
                 chart.render();
             },
             destroy() {
+                if (this._onThemeChanged) window.removeEventListener('theme-changed', this._onThemeChanged);
                 if (chart) { chart.destroy(); chart = null; }
             },
         };
@@ -834,12 +853,20 @@
             },
         });
 
+        let latestData = {};
+
         return {
             init() {
-                this.renderChart(readBranchPayload('hourly_curve'));
+                latestData = readBranchPayload('hourly_curve');
+                this.renderChart(latestData);
                 $wire.on('branch-analytics-updated', ({ payload }) => {
-                    if (payload?.hourly_curve) this.renderChart(payload.hourly_curve);
+                    if (payload?.hourly_curve) {
+                        latestData = payload.hourly_curve;
+                        this.renderChart(latestData);
+                    }
                 });
+                this._onThemeChanged = () => this.renderChart(latestData);
+                window.addEventListener('theme-changed', this._onThemeChanged);
             },
             renderChart(data) {
                 if (!this.$refs.chart || typeof ApexCharts === 'undefined') return;
@@ -848,6 +875,7 @@
                 chart.render();
             },
             destroy() {
+                if (this._onThemeChanged) window.removeEventListener('theme-changed', this._onThemeChanged);
                 if (chart) { chart.destroy(); chart = null; }
             },
         };
@@ -904,12 +932,20 @@
             },
         });
 
+        let latestData = {};
+
         return {
             init() {
-                this.renderChart(readBranchPayload('rank_history'));
+                latestData = readBranchPayload('rank_history');
+                this.renderChart(latestData);
                 $wire.on('branch-analytics-updated', ({ payload }) => {
-                    if (payload?.rank_history) this.renderChart(payload.rank_history);
+                    if (payload?.rank_history) {
+                        latestData = payload.rank_history;
+                        this.renderChart(latestData);
+                    }
                 });
+                this._onThemeChanged = () => this.renderChart(latestData);
+                window.addEventListener('theme-changed', this._onThemeChanged);
             },
             renderChart(data) {
                 if (!this.$refs.chart || typeof ApexCharts === 'undefined') return;
@@ -918,6 +954,7 @@
                 chart.render();
             },
             destroy() {
+                if (this._onThemeChanged) window.removeEventListener('theme-changed', this._onThemeChanged);
                 if (chart) { chart.destroy(); chart = null; }
             },
         };
@@ -971,12 +1008,20 @@
             },
         });
 
+        let latestData = {};
+
         return {
             init() {
-                this.renderChart(readBranchPayload('cutoff_history'));
+                latestData = readBranchPayload('cutoff_history');
+                this.renderChart(latestData);
                 $wire.on('branch-analytics-updated', ({ payload }) => {
-                    if (payload?.cutoff_history) this.renderChart(payload.cutoff_history);
+                    if (payload?.cutoff_history) {
+                        latestData = payload.cutoff_history;
+                        this.renderChart(latestData);
+                    }
                 });
+                this._onThemeChanged = () => this.renderChart(latestData);
+                window.addEventListener('theme-changed', this._onThemeChanged);
             },
             renderChart(data) {
                 if (!this.$refs.chart || typeof ApexCharts === 'undefined') return;
@@ -985,6 +1030,7 @@
                 chart.render();
             },
             destroy() {
+                if (this._onThemeChanged) window.removeEventListener('theme-changed', this._onThemeChanged);
                 if (chart) { chart.destroy(); chart = null; }
             },
         };

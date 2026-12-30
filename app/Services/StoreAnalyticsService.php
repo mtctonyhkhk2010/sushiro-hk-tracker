@@ -159,7 +159,7 @@ class StoreAnalyticsService
         $window = $this->resolveWindow($range, $bounds['earliest'], $bounds['latest'], $compare);
 
         $baseCacheKey = sprintf(
-            'analytics:dashboard-base:v2:%s:%s:%s:%s:%d:%s',
+            'analytics:dashboard-base:v3:%s:%s:%s:%s:%d:%s',
             $bounds['latest']->toDateString(),
             $range,
             $region,
@@ -227,6 +227,7 @@ class StoreAnalyticsService
                     'samples_in_range' => (int) ($currentKpi->total_samples ?? 0),
                     'store_count' => $stores->count(),
                     'meal_period' => $mealPeriod,
+                    'min_cutoff_sample' => $window['window_days'] <= 7 ? 2 : 5,
                 ],
                 'kpis' => $kpis,
                 'rows' => $unsortedRows,

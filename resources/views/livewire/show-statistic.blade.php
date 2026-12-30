@@ -59,6 +59,7 @@
                     已結算歷史：{{ $meta['earliest_date'] }} ~ {{ $meta['latest_date'] }}
                 </span>
             @endif
+            <x-theme-switcher />
         </div>
     </div>
 
@@ -490,7 +491,24 @@
                                             <div class="flex items-center justify-end gap-1 font-medium">
                                                 <span>{{ $row['avg_cutoff_formatted'] }}</span>
                                                 @if($row['cutoff_low_sample'])
-                                                    <span class="badge badge-ghost badge-xs" title="期內晚市停飛日數少於最低門檻">樣本不足</span>
+                                                    @php
+                                                        $minCutoffSample = $meta['min_cutoff_sample'] ?? 5;
+                                                        $rateLabel = $row['cutoff_frequency_rate'] !== null ? $row['cutoff_frequency_rate'].'%' : '—';
+                                                        $lowSampleTip = "期內只有 {$row['evening_cutoff_days']} 日晚市停飛（停飛率 {$rateLabel}），未達最低門檻（最少 {$minCutoffSample} 日及停飛率 10%），平均停飛時間僅供參考，並會排於達標分店之後。";
+                                                    @endphp
+                                                    <div
+                                                        class="tooltip tooltip-left before:max-w-60 before:whitespace-normal before:text-left before:leading-relaxed"
+                                                        data-tip="{{ $lowSampleTip }}"
+                                                    >
+                                                        <button
+                                                            type="button"
+                                                            class="badge badge-ghost badge-xs cursor-help gap-0.5"
+                                                            aria-label="{{ $lowSampleTip }}"
+                                                        >
+                                                            樣本不足
+                                                            <x-heroicon-o-information-circle class="h-3 w-3 opacity-70" />
+                                                        </button>
+                                                    </div>
                                                 @endif
                                             </div>
                                             <div class="text-[11px] text-base-content/50">
@@ -633,7 +651,7 @@
         };
 
         const buildOptions = (trend) => {
-            const isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+            const isDark = document.documentElement.classList.contains('dark');
             const textColor = isDark ? '#a6adbb' : '#4b5563';
             const gridColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
             const isCutoff = trend.metric === 'cutoff';
@@ -723,13 +741,22 @@
             };
         };
 
+        let latestTrend = {};
+
         return {
             init() {
-                this.renderChart(readPayload());
+                latestTrend = readPayload();
+                this.renderChart(latestTrend);
 
                 $wire.on('analytics-trend-updated', ({ trend }) => {
-                    this.renderChart(trend);
+                    latestTrend = trend || {};
+                    this.renderChart(latestTrend);
                 });
+
+                this._onThemeChanged = () => {
+                    this.renderChart(latestTrend);
+                };
+                window.addEventListener('theme-changed', this._onThemeChanged);
             },
 
             renderChart(trend) {
@@ -747,6 +774,9 @@
             },
 
             destroy() {
+                if (this._onThemeChanged) {
+                    window.removeEventListener('theme-changed', this._onThemeChanged);
+                }
                 if (chart) {
                     chart.destroy();
                     chart = null;
