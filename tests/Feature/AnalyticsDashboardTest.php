@@ -147,10 +147,14 @@ it('renders the analytics dashboard route and removes the old Autodesk test rout
     $this->get('/statistic')
         ->assertSuccessful()
         ->assertSeeLivewire(ShowStatistic::class)
+        ->assertSee('<title>壽記數據分析 - 壽記追蹤器</title>', false)
         ->assertSee('壽記數據分析')
         ->assertSee('data-testid="theme-toggle"', false);
 
-    $this->get('/')->assertSuccessful()->assertSee('data-testid="theme-toggle"', false);
+    $this->get('/')
+        ->assertSuccessful()
+        ->assertSee('<title>壽記追蹤器</title>', false)
+        ->assertSee('data-testid="theme-toggle"', false);
     $this->get('/test3d')->assertNotFound();
 });
 

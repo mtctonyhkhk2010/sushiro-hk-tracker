@@ -5,9 +5,11 @@ namespace App\Livewire;
 use App\Services\StoreAnalyticsService;
 use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 
+#[Title('壽記數據分析')]
 class ShowStatistic extends Component
 {
     #[Url(except: '28d')]

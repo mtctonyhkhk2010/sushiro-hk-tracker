@@ -10,11 +10,13 @@ use Livewire\Component;
 class ShowStore extends Component
 {
     public Store $store;
+
     public bool $queueModal = false;
 
     public function render()
     {
-        return view('livewire.show-store');
+        return view('livewire.show-store')
+            ->title($this->store->name);
     }
 
     public function like()

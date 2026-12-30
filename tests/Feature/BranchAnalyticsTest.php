@@ -150,11 +150,13 @@ it('renders the branch analytics route and links to it from the live store page'
     $this->get(route('statistic.store', $primary))
         ->assertSuccessful()
         ->assertSeeLivewire(ShowStoreAnalytics::class)
+        ->assertSee('<title>深度旺角店 歷史數據分析 - 壽記追蹤器</title>', false)
         ->assertSee('深度旺角店')
         ->assertSee('最佳排隊攻略');
 
     $this->get(route('store.show', $primary))
         ->assertSuccessful()
+        ->assertSee('<title>深度旺角店 - 壽記追蹤器</title>', false)
         ->assertSee(route('statistic.store', $primary));
 });
 

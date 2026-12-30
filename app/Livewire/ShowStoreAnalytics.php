@@ -127,7 +127,7 @@ class ShowStoreAnalytics extends Component
         return view('livewire.show-store-analytics', [
             'ranges' => BranchAnalyticsService::RANGES,
             'dayTypes' => StoreAnalyticsService::DAY_TYPES,
-        ]);
+        ])->title("{$this->store->name} 歷史數據分析");
     }
 
     protected function normalizeCompareTarget(string $target): string
