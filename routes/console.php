@@ -11,3 +11,5 @@ if (now()->hour >= 9 && now()->hour <= 22) {
 }
 
 Schedule::command('app:get-new-stores')->dailyAt('10:00');
+Schedule::command('app:aggregate-store-stats --days=2')->hourlyAt(5)->between('10:00', '23:30');
+Schedule::command('app:aggregate-store-stats --days=3')->dailyAt('00:15');

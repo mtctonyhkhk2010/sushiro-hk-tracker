@@ -2,16 +2,221 @@
 
 namespace App\Livewire;
 
-use App\Models\Record;
-use App\Models\Store;
-use Illuminate\Support\Facades\DB;
+use App\Services\StoreAnalyticsService;
+use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Url;
 use Livewire\Component;
 
 class ShowStatistic extends Component
 {
-    public function render()
+    #[Url(except: '30d')]
+    public string $range = '30d';
+
+    #[Url(except: 'all')]
+    public string $region = 'all';
+
+    #[Url(except: 'all')]
+    public string $dayType = 'all';
+
+    #[Url(except: 'all')]
+    public string $mealPeriod = 'all';
+
+    #[Url(except: true)]
+    public bool $compare = true;
+
+    #[Url(except: 'wait_group')]
+    public string $trendMetric = 'wait_group';
+
+    #[Url(except: 'overall')]
+    public string $trendBreakdown = 'overall';
+
+    #[Url(except: 'busiest')]
+    public string $mode = 'busiest';
+
+    public string $search = '';
+
+    public ?string $sortColumn = null;
+
+    public string $sortDirection = 'desc';
+
+    public function setRange(string $range): void
     {
-        return view('livewire.show-statistic');
+        if (! array_key_exists($range, StoreAnalyticsService::RANGES)) {
+            return;
+        }
+
+        $this->range = $range;
+        if ($range === 'all') {
+            $this->compare = false;
+        }
+
+        $this->syncTrendChart();
+    }
+
+    public function setMode(string $mode): void
+    {
+        if (! array_key_exists($mode, StoreAnalyticsService::LEADERBOARD_MODES)) {
+            return;
+        }
+
+        $this->mode = $mode;
+        $this->sortColumn = null;
+        $this->sortDirection = 'desc';
+    }
+
+    public function setTrendMetric(string $metric): void
+    {
+        if (! in_array($metric, ['wait_group', 'wait_time', 'cutoff'], true)) {
+            return;
+        }
+
+        $this->trendMetric = $metric;
+        $this->syncTrendChart();
+    }
+
+    public function setTrendBreakdown(string $breakdown): void
+    {
+        if (! in_array($breakdown, ['overall', 'region'], true)) {
+            return;
+        }
+
+        $this->trendBreakdown = $breakdown;
+        $this->syncTrendChart();
+    }
+
+    public function sortBy(string $column): void
+    {
+        $allowed = [
+            'avg_wait_group',
+            'peak_wait_group',
+            'avg_wait_time',
+            'quick_wait_rate',
+            'avg_cutoff_minutes',
+            'mins_per_group',
+            'wait_group_delta_pct',
+        ];
+
+        if (! in_array($column, $allowed, true)) {
+            return;
+        }
+
+        if ($this->sortColumn === $column) {
+            $this->sortDirection = $this->sortDirection === 'asc' ? 'desc' : 'asc';
+        } else {
+            $this->sortColumn = $column;
+            $this->sortDirection = in_array($column, ['avg_wait_time', 'avg_cutoff_minutes', 'mins_per_group'], true)
+                ? 'asc'
+                : 'desc';
+        }
+    }
+
+    public function updatedRegion(): void
+    {
+        if ($this->region !== 'all') {
+            $this->trendBreakdown = 'overall';
+        }
+
+        $this->syncTrendChart();
+    }
+
+    public function updatedDayType(): void
+    {
+        $this->syncTrendChart();
+    }
+
+    public function updatedMealPeriod(): void
+    {
+        $this->syncTrendChart();
+    }
+
+    public function updatedCompare(): void
+    {
+        $this->syncTrendChart();
+    }
+
+    /**
+     * @return list<string>
+     */
+    #[Computed]
+    public function regions(): array
+    {
+        return app(StoreAnalyticsService::class)->availableRegions();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    #[Computed]
+    public function dashboard(): array
+    {
+        return app(StoreAnalyticsService::class)->getDashboard(
+            range: $this->range,
+            region: $this->region,
+            dayType: $this->dayType,
+            mealPeriod: $this->mealPeriod,
+            compare: $this->compare,
+            trendMetric: $this->trendMetric,
+            trendBreakdown: $this->region === 'all' ? $this->trendBreakdown : 'overall',
+            mode: $this->mode,
+        );
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    #[Computed]
+    public function filteredLeaderboard(): array
+    {
+        $rows = $this->dashboard['leaderboard'] ?? [];
+        $needle = mb_strtolower(trim($this->search));
+
+        if ($needle !== '') {
+            $rows = array_values(array_filter(
+                $rows,
+                fn (array $row): bool => str_contains(mb_strtolower((string) $row['name']), $needle)
+                    || str_contains(mb_strtolower((string) $row['region']), $needle),
+            ));
+        }
+
+        if ($this->sortColumn !== null) {
+            $col = $this->sortColumn;
+            $dir = $this->sortDirection === 'asc' ? 1 : -1;
+
+            usort($rows, function (array $a, array $b) use ($col, $dir): int {
+                $va = $a[$col] ?? null;
+                $vb = $b[$col] ?? null;
+
+                if ($va === null && $vb === null) {
+                    return 0;
+                }
+                if ($va === null) {
+                    return 1;
+                }
+                if ($vb === null) {
+                    return -1;
+                }
+
+                return ($va <=> $vb) * $dir;
+            });
+        }
+
+        return $rows;
+    }
+
+    public function render(): View
+    {
+        return view('livewire.show-statistic', [
+            'ranges' => StoreAnalyticsService::RANGES,
+            'dayTypes' => StoreAnalyticsService::DAY_TYPES,
+            'mealPeriods' => StoreAnalyticsService::MEAL_PERIODS,
+            'modes' => StoreAnalyticsService::LEADERBOARD_MODES,
+        ]);
+    }
+
+    protected function syncTrendChart(): void
+    {
+        unset($this->dashboard, $this->filteredLeaderboard);
+        $this->dispatch('analytics-trend-updated', trend: $this->dashboard['trend'] ?? []);
     }
 }

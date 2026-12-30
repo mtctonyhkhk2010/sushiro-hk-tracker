@@ -3,16 +3,16 @@
 namespace App\Models;
 
 use App\Enums\StoreStatus;
-use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use MatanYadaev\EloquentSpatial\Objects\Point;
 use MatanYadaev\EloquentSpatial\Traits\HasSpatial;
 use Spatie\Translatable\HasTranslations;
 
 class Store extends Model
 {
-    use HasTranslations;
     use HasSpatial;
+    use HasTranslations;
 
     public array $translatable = ['name'];
 
@@ -31,8 +31,18 @@ class Store extends Model
         return 'zh_HK';
     }
 
-    public function records(): \Illuminate\Database\Eloquent\Relations\HasMany
+    public function records(): HasMany
     {
         return $this->hasMany(Record::class);
+    }
+
+    public function hourlyStats(): HasMany
+    {
+        return $this->hasMany(StoreHourlyStat::class);
+    }
+
+    public function dailyStats(): HasMany
+    {
+        return $this->hasMany(StoreDailyStat::class);
     }
 }
