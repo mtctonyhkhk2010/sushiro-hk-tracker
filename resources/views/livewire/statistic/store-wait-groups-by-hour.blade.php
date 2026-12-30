@@ -17,9 +17,7 @@
     <div id="chart" class="min-h-[350px]" wire:ignore x-ref="chart"></div>
 </div>
 
-@assets
-<script src="https://cdn.jsdelivr.net/npm/apexcharts@8.10.1"></script>
-@endassets
+<x-apexcharts-assets />
 
 @script
 <script>

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Record;
 use App\Models\Statistic;
+use App\Models\Store;
 use App\Models\StoreDailyStat;
 use App\Models\StoreHourlyStat;
 use Carbon\CarbonImmutable;
@@ -20,6 +21,8 @@ class StoreStatsAggregator
     private const int CUTOFF_START_HOUR = 11;
 
     private const int CUTOFF_END_HOUR = 22;
+
+    private const int EVENING_CUTOFF_START_HOUR = 17;
 
     private const int QUICK_WAIT_THRESHOLD_MINUTES = 15;
 
@@ -44,7 +47,14 @@ class StoreStatsAggregator
             throw new InvalidArgumentException('The start date must be on or before the end date.');
         }
 
-        return $this->withDatabaseTimezone($dbTimezone, function () use ($start, $end, $onChunk): array {
+        $storeIds = Store::query()->pluck('id')->map(fn ($id): int => (int) $id)->all();
+        if ($storeIds === []) {
+            return ['hourly_rows' => 0, 'daily_rows' => 0, 'chunks' => 0];
+        }
+
+        $timestamp = $this->timestampForSession($dbTimezone);
+
+        return $this->withDatabaseTimezone($dbTimezone, function () use ($start, $end, $storeIds, $timestamp, $onChunk): array {
             $totalHourly = 0;
             $totalDaily = 0;
             $chunks = 0;
@@ -56,8 +66,12 @@ class StoreStatsAggregator
                     $chunkEnd = $end;
                 }
 
-                $hourlyCount = $this->aggregateHourlyChunk($cursor, $chunkEnd);
-                $dailyCount = $this->aggregateDailyChunk($cursor, $chunkEnd);
+                [$hourlyCount, $dailyCount] = DB::transaction(function () use ($cursor, $chunkEnd, $storeIds, $timestamp): array {
+                    $hourly = $this->aggregateHourlyChunk($cursor, $chunkEnd, $storeIds, $timestamp);
+                    $daily = $this->aggregateDailyChunk($cursor, $chunkEnd, $storeIds, $timestamp);
+
+                    return [$hourly, $daily];
+                });
 
                 $totalHourly += $hourlyCount;
                 $totalDaily += $dailyCount;
@@ -85,32 +99,80 @@ class StoreStatsAggregator
      */
     public function resolveHistoricalBounds(?string $dbTimezone = null): ?array
     {
-        return $this->withDatabaseTimezone($dbTimezone, function (): ?array {
-            $recordBounds = Record::query()
-                ->selectRaw('MIN(created_at) as min_date, MAX(created_at) as max_date')
-                ->first();
+        $storeIds = Store::query()->pluck('id')->map(fn ($id): int => (int) $id)->all();
+        if ($storeIds === []) {
+            return null;
+        }
+
+        return $this->withDatabaseTimezone($dbTimezone, function () use ($storeIds): ?array {
+            $minRecordDate = null;
+            $maxRecordDate = null;
+
+            foreach ($storeIds as $storeId) {
+                $first = Record::query()
+                    ->where('store_id', $storeId)
+                    ->orderBy('created_at')
+                    ->value('created_at');
+
+                $last = Record::query()
+                    ->where('store_id', $storeId)
+                    ->orderByDesc('created_at')
+                    ->value('created_at');
+
+                if ($first !== null) {
+                    $firstDate = CarbonImmutable::parse($first)->startOfDay();
+                    if ($minRecordDate === null || $firstDate->lessThan($minRecordDate)) {
+                        $minRecordDate = $firstDate;
+                    }
+                }
+
+                if ($last !== null) {
+                    $lastDate = CarbonImmutable::parse($last)->startOfDay();
+                    if ($maxRecordDate === null || $lastDate->greaterThan($maxRecordDate)) {
+                        $maxRecordDate = $lastDate;
+                    }
+                }
+            }
 
             $cutoffBounds = Statistic::query()
                 ->selectRaw('MIN(cutoff) as min_date, MAX(cutoff) as max_date')
                 ->first();
 
-            $mins = array_filter([$recordBounds?->min_date, $cutoffBounds?->min_date]);
-            $maxs = array_filter([$recordBounds?->max_date, $cutoffBounds?->max_date]);
+            $mins = array_filter([
+                $minRecordDate,
+                $cutoffBounds?->min_date ? CarbonImmutable::parse($cutoffBounds->min_date)->startOfDay() : null,
+            ]);
+            $maxs = array_filter([
+                $maxRecordDate,
+                $cutoffBounds?->max_date ? CarbonImmutable::parse($cutoffBounds->max_date)->startOfDay() : null,
+            ]);
 
             if ($mins === [] || $maxs === []) {
                 return null;
             }
 
-            $from = collect($mins)->map(fn (string $d): CarbonImmutable => CarbonImmutable::parse($d)->startOfDay())->min();
-            $to = collect($maxs)->map(fn (string $d): CarbonImmutable => CarbonImmutable::parse($d)->startOfDay())->max();
-
-            return ['from' => $from, 'to' => $to];
+            return [
+                'from' => collect($mins)->min(),
+                'to' => collect($maxs)->max(),
+            ];
         });
     }
 
-    protected function aggregateHourlyChunk(CarbonImmutable $from, CarbonImmutable $to): int
-    {
+    /**
+     * @param  list<int>  $storeIds
+     */
+    protected function aggregateHourlyChunk(
+        CarbonImmutable $from,
+        CarbonImmutable $to,
+        array $storeIds,
+        string $timestamp,
+    ): int {
+        StoreHourlyStat::query()
+            ->whereBetween('stat_date', [$from->toDateString(), $to->toDateString()])
+            ->delete();
+
         $rows = Record::query()
+            ->whereIn('store_id', $storeIds)
             ->whereBetween('created_at', [$from->startOfDay()->toDateTimeString(), $to->endOfDay()->toDateTimeString()])
             ->selectRaw('
                 store_id,
@@ -131,7 +193,6 @@ class StoreStatsAggregator
             return 0;
         }
 
-        $now = now()->toDateTimeString();
         $payload = [];
 
         foreach ($rows as $row) {
@@ -146,34 +207,33 @@ class StoreStatsAggregator
                 'avg_wait_time' => (float) $row->avg_wait_time,
                 'max_wait_time' => (int) $row->max_wait_time,
                 'quick_wait_count' => (int) $row->quick_wait_count,
-                'created_at' => $now,
-                'updated_at' => $now,
+                'created_at' => $timestamp,
+                'updated_at' => $timestamp,
             ];
         }
 
         foreach (array_chunk($payload, 1000) as $batch) {
-            StoreHourlyStat::query()->upsert(
-                $batch,
-                ['store_id', 'stat_date', 'hour'],
-                [
-                    'day_of_week',
-                    'sample_count',
-                    'avg_wait_group',
-                    'max_wait_group',
-                    'avg_wait_time',
-                    'max_wait_time',
-                    'quick_wait_count',
-                    'updated_at',
-                ],
-            );
+            StoreHourlyStat::query()->insert($batch);
         }
 
         return count($payload);
     }
 
-    protected function aggregateDailyChunk(CarbonImmutable $from, CarbonImmutable $to): int
-    {
+    /**
+     * @param  list<int>  $storeIds
+     */
+    protected function aggregateDailyChunk(
+        CarbonImmutable $from,
+        CarbonImmutable $to,
+        array $storeIds,
+        string $timestamp,
+    ): int {
+        StoreDailyStat::query()
+            ->whereBetween('stat_date', [$from->toDateString(), $to->toDateString()])
+            ->delete();
+
         $hourlyRows = StoreHourlyStat::query()
+            ->whereIn('store_id', $storeIds)
             ->whereBetween('stat_date', [$from->toDateString(), $to->toDateString()])
             ->whereBetween('hour', [self::OPERATING_START_HOUR, self::OPERATING_END_HOUR])
             ->get([
@@ -190,9 +250,15 @@ class StoreStatsAggregator
             ]);
 
         $cutoffs = Statistic::query()
+            ->whereIn('store_id', $storeIds)
             ->whereBetween('cutoff', [$from->startOfDay()->toDateTimeString(), $to->endOfDay()->toDateTimeString()])
             ->whereRaw('HOUR(cutoff) BETWEEN ? AND ?', [self::CUTOFF_START_HOUR, self::CUTOFF_END_HOUR])
-            ->selectRaw('store_id, DATE(cutoff) as stat_date, MIN(cutoff) as first_cutoff')
+            ->selectRaw('
+                store_id,
+                DATE(cutoff) as stat_date,
+                MIN(CASE WHEN HOUR(cutoff) >= ? THEN cutoff ELSE NULL END) as first_evening_cutoff,
+                MIN(cutoff) as first_any_cutoff
+            ', [self::EVENING_CUTOFF_START_HOUR])
             ->groupBy('store_id', DB::raw('DATE(cutoff)'))
             ->get()
             ->keyBy(fn (object $row): string => $row->store_id.'|'.$row->stat_date);
@@ -208,7 +274,6 @@ class StoreStatsAggregator
             return 0;
         }
 
-        $now = now()->toDateTimeString();
         $payload = [];
 
         foreach ($grouped as $key => $hours) {
@@ -272,8 +337,9 @@ class StoreStatsAggregator
             $cutoffTime = null;
             $cutoffMinutes = null;
 
-            if ($cutoffRow !== null && $cutoffRow->first_cutoff !== null) {
-                $cutoffCarbon = CarbonImmutable::parse($cutoffRow->first_cutoff);
+            $chosenCutoff = $cutoffRow?->first_evening_cutoff ?? $cutoffRow?->first_any_cutoff;
+            if ($chosenCutoff !== null) {
+                $cutoffCarbon = CarbonImmutable::parse($chosenCutoff);
                 $cutoffTime = $cutoffCarbon->format('H:i:s');
                 $cutoffMinutes = ($cutoffCarbon->hour * 60) + $cutoffCarbon->minute;
             }
@@ -298,36 +364,13 @@ class StoreStatsAggregator
                 'quick_wait_rate' => $sampleCount > 0 ? round(($quickWaitCount / $sampleCount) * 100, 2) : null,
                 'cutoff_time' => $cutoffTime,
                 'cutoff_minutes' => $cutoffMinutes,
-                'created_at' => $now,
-                'updated_at' => $now,
+                'created_at' => $timestamp,
+                'updated_at' => $timestamp,
             ];
         }
 
         foreach (array_chunk($payload, 1000) as $batch) {
-            StoreDailyStat::query()->upsert(
-                $batch,
-                ['store_id', 'stat_date'],
-                [
-                    'day_of_week',
-                    'sample_count',
-                    'active_hours',
-                    'avg_wait_group',
-                    'peak_wait_group',
-                    'peak_hour',
-                    'avg_wait_time',
-                    'peak_wait_time',
-                    'lunch_avg_wait_group',
-                    'lunch_avg_wait_time',
-                    'tea_avg_wait_group',
-                    'tea_avg_wait_time',
-                    'dinner_avg_wait_group',
-                    'dinner_avg_wait_time',
-                    'quick_wait_rate',
-                    'cutoff_time',
-                    'cutoff_minutes',
-                    'updated_at',
-                ],
-            );
+            StoreDailyStat::query()->insert($batch);
         }
 
         return count($payload);
@@ -343,6 +386,15 @@ class StoreStatsAggregator
         }
 
         return round(array_sum($values) / count($values), 2);
+    }
+
+    protected function timestampForSession(?string $dbTimezone): string
+    {
+        if ($dbTimezone === null || $dbTimezone === '') {
+            return now()->toDateTimeString();
+        }
+
+        return now()->setTimezone($dbTimezone)->toDateTimeString();
     }
 
     /**

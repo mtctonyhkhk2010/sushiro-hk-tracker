@@ -5,6 +5,8 @@ namespace App\Console\Commands;
 use App\Services\StoreStatsAggregator;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use InvalidArgumentException;
+use Throwable;
 
 class AggregateStoreStats extends Command
 {
@@ -32,47 +34,78 @@ class AggregateStoreStats extends Command
      */
     public function handle(StoreStatsAggregator $aggregator): int
     {
-        $dbTimezone = $this->option('db-timezone');
-        $dbTimezone = is_string($dbTimezone) && $dbTimezone !== '' ? $dbTimezone : null;
+        $dbTimezoneOption = $this->option('db-timezone');
+        $configuredTimezone = config('services.sushiro.stats_db_timezone');
+        $dbTimezone = is_string($dbTimezoneOption) && $dbTimezoneOption !== ''
+            ? $dbTimezoneOption
+            : (is_string($configuredTimezone) && $configuredTimezone !== '' ? $configuredTimezone : null);
 
-        if ($this->option('all')) {
-            $bounds = $aggregator->resolveHistoricalBounds($dbTimezone);
+        $fromOption = $this->option('from');
+        $toOption = $this->option('to');
+        $hasFrom = is_string($fromOption) && $fromOption !== '';
+        $hasTo = is_string($toOption) && $toOption !== '';
 
-            if ($bounds === null) {
-                $this->warn('No historical records or statistics found to aggregate.');
+        if ($this->option('all') && ($hasFrom || $hasTo)) {
+            $this->error('Cannot combine --all with --from or --to.');
 
-                return self::SUCCESS;
-            }
-
-            $from = $bounds['from'];
-            $to = $bounds['to'];
-        } else {
-            $toOption = $this->option('to');
-            $fromOption = $this->option('from');
-            $days = max(1, (int) $this->option('days'));
-
-            $to = is_string($toOption) && $toOption !== ''
-                ? CarbonImmutable::parse($toOption)->startOfDay()
-                : now()->toImmutable()->startOfDay();
-
-            $from = is_string($fromOption) && $fromOption !== ''
-                ? CarbonImmutable::parse($fromOption)->startOfDay()
-                : $to->subDays($days - 1);
+            return self::FAILURE;
         }
 
-        $this->info("Aggregating store stats from {$from->toDateString()} to {$to->toDateString()}...");
+        try {
+            if ($this->option('all')) {
+                $bounds = $aggregator->resolveHistoricalBounds($dbTimezone);
 
-        $result = $aggregator->aggregateRange(
-            $from,
-            $to,
-            $dbTimezone,
-            function (string $chunkFrom, string $chunkTo, int $hourly, int $daily): void {
-                $this->line("  [{$chunkFrom} .. {$chunkTo}] hourly: {$hourly}, daily: {$daily}");
-            },
-        );
+                if ($bounds === null) {
+                    $this->warn('No historical records or statistics found to aggregate.');
 
-        $this->info("Done! Upserted {$result['hourly_rows']} hourly rows and {$result['daily_rows']} daily rows across {$result['chunks']} chunk(s).");
+                    return self::SUCCESS;
+                }
+
+                $from = $bounds['from'];
+                $to = $bounds['to'];
+            } else {
+                $days = max(1, (int) $this->option('days'));
+                $to = $hasTo ? $this->parseDateOption($toOption, '--to') : now()->toImmutable()->startOfDay();
+                $from = $hasFrom ? $this->parseDateOption($fromOption, '--from') : $to->subDays($days - 1);
+            }
+
+            if ($from->greaterThan($to)) {
+                $this->error('The --from date must be on or before the --to date.');
+
+                return self::FAILURE;
+            }
+
+            $this->info("Aggregating store stats from {$from->toDateString()} to {$to->toDateString()}...");
+
+            $result = $aggregator->aggregateRange(
+                $from,
+                $to,
+                $dbTimezone,
+                function (string $chunkFrom, string $chunkTo, int $hourly, int $daily): void {
+                    $this->line("  [{$chunkFrom} .. {$chunkTo}] hourly: {$hourly}, daily: {$daily}");
+                },
+            );
+        } catch (InvalidArgumentException $exception) {
+            $this->error($exception->getMessage());
+
+            return self::FAILURE;
+        }
+
+        $this->info("Done! Aggregated {$result['hourly_rows']} hourly rows and {$result['daily_rows']} daily rows across {$result['chunks']} chunk(s).");
 
         return self::SUCCESS;
+    }
+
+    protected function parseDateOption(string $value, string $optionName): CarbonImmutable
+    {
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
+            throw new InvalidArgumentException("Invalid {$optionName} date format (expected YYYY-MM-DD): {$value}");
+        }
+
+        try {
+            return CarbonImmutable::createFromFormat('!Y-m-d', $value)->startOfDay();
+        } catch (Throwable) {
+            throw new InvalidArgumentException("Invalid {$optionName} calendar date: {$value}");
+        }
     }
 }

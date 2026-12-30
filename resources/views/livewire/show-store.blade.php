@@ -100,6 +100,12 @@
     @endif
 
     <x-card title="此分店過往排隊人數">
+        <x-slot:menu>
+            <a wire:navigate href="{{ route('statistic.store', $store) }}" class="btn btn-primary btn-outline btn-xs sm:btn-sm gap-1">
+                <x-heroicon-o-chart-bar class="h-4 w-4" />
+                深度歷史分析
+            </a>
+        </x-slot:menu>
         <livewire:statistic.store-wait-groups-by-hour :store="$store" :wait_group="$store->wait_group"></livewire:statistic.store-wait-groups-by-hour>
     </x-card>
 </div>

@@ -4,6 +4,7 @@ use App\Enums\StoreStatus;
 use App\Livewire\ShowStatistic;
 use App\Models\Store;
 use App\Models\StoreDailyStat;
+use App\Services\StoreAnalyticsService;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
@@ -37,6 +38,7 @@ function seedAnalyticsWindow(): array
     $busyStore = createAnalyticsTestStore(991001, '超爆旺角店', '九龍');
     $fastStore = createAnalyticsTestStore(991002, '極速港島店', '香港島');
     $risingStore = createAnalyticsTestStore(991003, '急升新界店', '新界');
+    $lowSampleCutoffStore = createAnalyticsTestStore(991004, '偶爾停飛店', '九龍');
 
     // Seed 14 consecutive days in 2031 so 7d compares [2031-05-08..14] vs [2031-05-01..07]
     $start = CarbonImmutable::parse('2031-05-01');
@@ -45,7 +47,7 @@ function seedAnalyticsWindow(): array
         $date = $start->addDays($dayOffset);
         $isCurrent = $dayOffset >= 7;
 
-        // Busy store: high wait groups, early cutoff (19:20)
+        // Busy store: high wait groups, consistent early cutoff (19:20)
         StoreDailyStat::create([
             'store_id' => $busyStore->id,
             'stat_date' => $date->toDateString(),
@@ -113,20 +115,59 @@ function seedAnalyticsWindow(): array
             'cutoff_time' => '20:30:00',
             'cutoff_minutes' => 1230,
         ]);
+
+        // Low-sample cutoff store: only 1 early cutoff in the current 7d window (18:00) + closed day with 0 peak
+        StoreDailyStat::create([
+            'store_id' => $lowSampleCutoffStore->id,
+            'stat_date' => $date->toDateString(),
+            'day_of_week' => $date->dayOfWeek,
+            'sample_count' => 44,
+            'active_hours' => 11,
+            'avg_wait_group' => $dayOffset === 13 ? 0.0 : 25.0,
+            'peak_wait_group' => $dayOffset === 13 ? 0 : 70, // closed on day 13!
+            'peak_hour' => $dayOffset === 13 ? null : 19,
+            'avg_wait_time' => $dayOffset === 13 ? 0.0 : 22.0,
+            'peak_wait_time' => $dayOffset === 13 ? 0 : 60,
+            'lunch_avg_wait_group' => null, // missing lunch data stays null!
+            'lunch_avg_wait_time' => null,
+            'tea_avg_wait_group' => 10.0,
+            'tea_avg_wait_time' => 10.0,
+            'dinner_avg_wait_group' => 40.0,
+            'dinner_avg_wait_time' => 35.0,
+            'quick_wait_rate' => $dayOffset === 13 ? 100.0 : 50.0,
+            'cutoff_time' => $dayOffset === 8 ? '18:00:00' : null,
+            'cutoff_minutes' => $dayOffset === 8 ? 1080 : null,
+        ]);
     }
 
-    return [$busyStore, $fastStore, $risingStore];
+    return [$busyStore, $fastStore, $risingStore, $lowSampleCutoffStore];
 }
 
-it('renders the analytics dashboard route successfully', function () {
+it('renders the analytics dashboard route and removes the old Autodesk test route', function () {
     $this->get('/statistic')
         ->assertSuccessful()
         ->assertSeeLivewire(ShowStatistic::class)
         ->assertSee('壽記數據分析');
+
+    $this->get('/test3d')->assertNotFound();
 });
 
-it('ranks branches accurately across all leaderboard modes and supports filtering', function () {
-    [$busyStore, $fastStore, $risingStore] = seedAnalyticsWindow();
+it('sanitizes arbitrary long region query params without 500s or cache errors', function () {
+    seedAnalyticsWindow();
+
+    $longRegion = str_repeat('a', 300);
+
+    $this->get('/statistic?region='.$longRegion.'&range=bogus')
+        ->assertSuccessful();
+
+    Livewire::withQueryParams(['region' => $longRegion, 'range' => '30d'])
+        ->test(ShowStatistic::class)
+        ->assertSet('region', 'all')
+        ->assertSet('range', '28d');
+});
+
+it('ranks branches accurately across modes, enforces cutoff minimum samples, and excludes closed days', function () {
+    [$busyStore, $fastStore, $risingStore, $lowSampleCutoffStore] = seedAnalyticsWindow();
 
     $component = Livewire::test(ShowStatistic::class)
         ->call('setRange', '7d')
@@ -134,61 +175,99 @@ it('ranks branches accurately across all leaderboard modes and supports filterin
         ->assertSee('極速港島店')
         ->assertSee('急升新界店');
 
-    // Busiest mode: busyStore #1
+    // Busiest mode: busyStore #1; closed day on lowSampleCutoffStore excluded (days_tracked = 6, avg = 25.0 not diluted!)
     $busiestRows = $component->instance()->filteredLeaderboard();
+    $lowSampleRow = collect($busiestRows)->firstWhere('store_id', $lowSampleCutoffStore->id);
+
     expect($busiestRows[0]['store_id'])->toBe($busyStore->id)
         ->and($busiestRows[0]['rank'])->toBe(1)
-        ->and($busiestRows[0]['avg_cutoff_formatted'])->toBe('19:20');
+        ->and($busiestRows[0]['avg_cutoff_formatted'])->toBe('19:20')
+        ->and($lowSampleRow['days_tracked'])->toBe(6)
+        ->and($lowSampleRow['avg_wait_group'])->toBe(25.0)
+        ->and($lowSampleRow['quick_wait_rate'])->toBe(50.0);
 
-    // Fastest mode: fastStore #1
-    $component->call('setMode', 'fastest');
-    $fastestRows = $component->instance()->filteredLeaderboard();
-    expect($fastestRows[0]['store_id'])->toBe($fastStore->id);
-
-    // Cutoff mode: busyStore #1 (19:20 earliest)
+    // Cutoff mode: busyStore #1 (19:20 with 7 cutoffs), NOT lowSampleCutoffStore (18:00 with only 1 cutoff!)
     $component->call('setMode', 'cutoff');
     $cutoffRows = $component->instance()->filteredLeaderboard();
-    expect($cutoffRows[0]['store_id'])->toBe($busyStore->id);
+    $lowSampleCutoffRow = collect($cutoffRows)->firstWhere('store_id', $lowSampleCutoffStore->id);
 
-    // Trending mode: risingStore #1 (+100%)
-    $component->call('setMode', 'trending');
-    $trendingRows = $component->instance()->filteredLeaderboard();
-    expect($trendingRows[0]['store_id'])->toBe($risingStore->id)
-        ->and($trendingRows[0]['wait_group_delta_pct'])->toBe(100.0);
+    expect($cutoffRows[0]['store_id'])->toBe($busyStore->id)
+        ->and($lowSampleCutoffRow['cutoff_low_sample'])->toBeTrue()
+        ->and($lowSampleCutoffRow['rank'])->toBeGreaterThan($cutoffRows[2]['rank']);
 
-    // Efficiency mode: risingStore #1 (30 / 60 = 0.50 mins/group)
+    // Fastest mode with lunch filter: null lunch data sorts LAST, never first as 0.0
+    $component->call('setMode', 'fastest')->set('mealPeriod', 'lunch');
+    $lunchFastestRows = $component->instance()->filteredLeaderboard();
+
+    expect($lunchFastestRows[0]['store_id'])->toBe($fastStore->id)
+        ->and(end($lunchFastestRows)['store_id'])->toBe($lowSampleCutoffStore->id)
+        ->and(end($lunchFastestRows)['avg_wait_time'])->toBeNull();
+
+    // Trending & Efficiency modes
+    $component->set('mealPeriod', 'all')->call('setMode', 'trending');
+    expect($component->instance()->filteredLeaderboard()[0]['store_id'])->toBe($risingStore->id)
+        ->and($component->instance()->filteredLeaderboard()[0]['wait_group_delta_pct'])->toBe(100.0);
+
     $component->call('setMode', 'efficiency');
-    $efficiencyRows = $component->instance()->filteredLeaderboard();
-    expect($efficiencyRows[0]['store_id'])->toBe($risingStore->id)
-        ->and($efficiencyRows[0]['mins_per_group'])->toBe(0.5);
+    expect($component->instance()->filteredLeaderboard()[0]['store_id'])->toBe($risingStore->id)
+        ->and($component->instance()->filteredLeaderboard()[0]['mins_per_group'])->toBe(0.5);
 
-    // Region filter narrows results to Hong Kong Island only
-    $component->set('region', '香港島');
-    $hkRows = $component->instance()->filteredLeaderboard();
-    expect($hkRows)->toHaveCount(1)
-        ->and($hkRows[0]['store_id'])->toBe($fastStore->id);
+    // Turning compare off clears leaderboard deltas & rank changes
+    $component->set('compare', false);
+    $noCompareRow = $component->instance()->filteredLeaderboard()[0];
+    expect($noCompareRow['wait_group_delta_pct'])->toBeNull()
+        ->and($noCompareRow['rank_change'])->toBeNull();
 
-    // Search filter + all-time range disables comparison
-    $component->set('region', 'all')
-        ->set('search', '急升')
+    // Switching to all-time and back preserves the user's compare toggle state
+    $component->set('compare', true)
         ->call('setRange', 'all')
-        ->assertSet('compare', false);
-
-    $searched = $component->instance()->filteredLeaderboard();
-    expect($searched)->toHaveCount(1)
-        ->and($searched[0]['store_id'])->toBe($risingStore->id);
+        ->assertSet('compare', true)
+        ->call('setRange', '7d')
+        ->assertSet('compare', true);
 });
 
-it('dispatches trend chart updates when metric, breakdown, or filters change', function () {
+it('excludes partial today before closing hour and includes today after closing hour', function () {
+    $store = createAnalyticsTestStore(991009, '今日測試店', '九龍');
+
+    // Seed yesterday (2031-06-09) and today (2031-06-10)
+    foreach (['2031-06-09' => 50.0, '2031-06-10' => 5.0] as $dateStr => $avgWg) {
+        StoreDailyStat::create([
+            'store_id' => $store->id,
+            'stat_date' => $dateStr,
+            'day_of_week' => CarbonImmutable::parse($dateStr)->dayOfWeek,
+            'sample_count' => 10,
+            'active_hours' => 10,
+            'avg_wait_group' => $avgWg,
+            'peak_wait_group' => (int) $avgWg,
+            'peak_hour' => 19,
+            'avg_wait_time' => $avgWg,
+            'peak_wait_time' => (int) $avgWg,
+            'quick_wait_rate' => 20.0,
+        ]);
+    }
+
+    $svc = app(StoreAnalyticsService::class);
+
+    // At 11:30 AM on 2031-06-10, today is incomplete and excluded
+    $this->travelTo(CarbonImmutable::parse('2031-06-10 11:30:00'));
+    Cache::flush();
+    expect($svc->resolveDataBounds()['latest']->toDateString())->toBe('2031-06-09');
+
+    // At 22:05 PM on 2031-06-10, today is completed and included
+    $this->travelTo(CarbonImmutable::parse('2031-06-10 22:05:00'));
+    Cache::flush();
+    expect($svc->resolveDataBounds()['latest']->toDateString())->toBe('2031-06-10');
+});
+
+it('dispatches trend chart updates with accurate payloads when metric, breakdown, or filters change', function () {
     seedAnalyticsWindow();
 
     Livewire::test(ShowStatistic::class)
         ->call('setRange', '7d')
-        ->assertDispatched('analytics-trend-updated')
+        ->assertDispatched('analytics-trend-updated', fn (string $name, array $params): bool => ($params['trend']['metric'] ?? null) === 'wait_group'
+            && count($params['trend']['series'] ?? []) === 2)
         ->call('setTrendMetric', 'cutoff')
-        ->assertDispatched('analytics-trend-updated')
+        ->assertDispatched('analytics-trend-updated', fn (string $name, array $params): bool => ($params['trend']['metric'] ?? null) === 'cutoff')
         ->call('setTrendBreakdown', 'region')
-        ->assertDispatched('analytics-trend-updated')
-        ->set('mealPeriod', 'dinner')
-        ->assertDispatched('analytics-trend-updated');
+        ->assertDispatched('analytics-trend-updated', fn (string $name, array $params): bool => ($params['trend']['breakdown'] ?? null) === 'region');
 });

@@ -28,6 +28,7 @@ return [
         'base_url' => env('CRM_API_URL', 'https://sushipass.sushiro.com.hk/api/2.0'),
         'region' => env('CRM_API_REGION', 'HK'),
         'guid' => env('CRM_API_GUID'),
+        'stats_db_timezone' => env('SUSHIRO_STATS_DB_TIMEZONE'),
     ],
 
     'slack' => [

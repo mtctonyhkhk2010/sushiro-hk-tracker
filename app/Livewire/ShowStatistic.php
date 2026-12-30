@@ -10,8 +10,8 @@ use Livewire\Component;
 
 class ShowStatistic extends Component
 {
-    #[Url(except: '30d')]
-    public string $range = '30d';
+    #[Url(except: '28d')]
+    public string $range = '28d';
 
     #[Url(except: 'all')]
     public string $region = 'all';
@@ -40,16 +40,25 @@ class ShowStatistic extends Component
 
     public string $sortDirection = 'desc';
 
+    public function mount(StoreAnalyticsService $analytics): void
+    {
+        $this->range = $analytics->normalizeRange($this->range);
+        $this->region = $analytics->normalizeRegion($this->region);
+        $this->dayType = $analytics->normalizeDayType($this->dayType);
+        $this->mealPeriod = $analytics->normalizeMealPeriod($this->mealPeriod);
+        $this->mode = $analytics->normalizeMode($this->mode);
+        $this->trendMetric = in_array($this->trendMetric, ['wait_group', 'wait_time', 'cutoff'], true)
+            ? $this->trendMetric
+            : 'wait_group';
+        $this->trendBreakdown = ($this->region === 'all' && in_array($this->trendBreakdown, ['overall', 'region'], true))
+            ? $this->trendBreakdown
+            : 'overall';
+    }
+
     public function setRange(string $range): void
     {
-        if (! array_key_exists($range, StoreAnalyticsService::RANGES)) {
-            return;
-        }
-
-        $this->range = $range;
-        if ($range === 'all') {
-            $this->compare = false;
-        }
+        $normalized = app(StoreAnalyticsService::class)->normalizeRange($range, $this->range);
+        $this->range = $normalized;
 
         $this->syncTrendChart();
     }
@@ -81,7 +90,7 @@ class ShowStatistic extends Component
             return;
         }
 
-        $this->trendBreakdown = $breakdown;
+        $this->trendBreakdown = $this->region === 'all' ? $breakdown : 'overall';
         $this->syncTrendChart();
     }
 
@@ -113,6 +122,8 @@ class ShowStatistic extends Component
 
     public function updatedRegion(): void
     {
+        $this->region = app(StoreAnalyticsService::class)->normalizeRegion($this->region);
+
         if ($this->region !== 'all') {
             $this->trendBreakdown = 'overall';
         }
@@ -122,11 +133,13 @@ class ShowStatistic extends Component
 
     public function updatedDayType(): void
     {
+        $this->dayType = app(StoreAnalyticsService::class)->normalizeDayType($this->dayType);
         $this->syncTrendChart();
     }
 
     public function updatedMealPeriod(): void
     {
+        $this->mealPeriod = app(StoreAnalyticsService::class)->normalizeMealPeriod($this->mealPeriod);
         $this->syncTrendChart();
     }
 
@@ -155,7 +168,7 @@ class ShowStatistic extends Component
             region: $this->region,
             dayType: $this->dayType,
             mealPeriod: $this->mealPeriod,
-            compare: $this->compare,
+            compare: $this->compare && $this->range !== 'all',
             trendMetric: $this->trendMetric,
             trendBreakdown: $this->region === 'all' ? $this->trendBreakdown : 'overall',
             mode: $this->mode,

@@ -16,15 +16,30 @@ class StoreAnalyticsService
 
     public const int EARLY_CUTOFF_MAX_MINUTES = 1199;
 
+    public const int CLOSING_HOUR = 22;
+
     /**
+     * Weekday-aligned ranges (multiples of 7) so period comparisons match weekday/weekend counts.
+     *
      * @var array<string, array{label: string, days: ?int}>
      */
     public const array RANGES = [
         '7d' => ['label' => '最近 7 日', 'days' => 7],
-        '30d' => ['label' => '最近 30 日', 'days' => 30],
-        '90d' => ['label' => '最近 90 日', 'days' => 90],
-        '1y' => ['label' => '最近 1 年', 'days' => 365],
+        '28d' => ['label' => '最近 4 週', 'days' => 28],
+        '91d' => ['label' => '最近 13 週', 'days' => 91],
+        '364d' => ['label' => '最近 52 週', 'days' => 364],
         'all' => ['label' => '全部歷史', 'days' => null],
+    ];
+
+    /**
+     * Legacy range aliases mapped to weekday-aligned equivalents.
+     *
+     * @var array<string, string>
+     */
+    public const array LEGACY_RANGE_MAP = [
+        '30d' => '28d',
+        '90d' => '91d',
+        '1y' => '364d',
     ];
 
     /**
@@ -52,7 +67,7 @@ class StoreAnalyticsService
     public const array LEADERBOARD_MODES = [
         'busiest' => ['label' => '最受歡迎', 'description' => '按平均輪候組數由高至低排序'],
         'fastest' => ['label' => '最快入座', 'description' => '按平均輪候時間由短至長排序'],
-        'cutoff' => ['label' => '最早停飛', 'description' => '按晚市平均停飛時間由早至遲排序 (17:00 後)'],
+        'cutoff' => ['label' => '最早停飛', 'description' => '按晚市平均停飛時間由早至遲排序 (17:00 後，需達最低樣本數)'],
         'trending' => ['label' => '人氣升跌', 'description' => '按與上期比較的輪候組數升跌幅排序'],
         'efficiency' => ['label' => '翻枱效率', 'description' => '按每組平均輪候分鐘由低至高排序'],
     ];
@@ -72,13 +87,46 @@ class StoreAnalyticsService
             ->all());
     }
 
+    public function normalizeRange(string $range, string $default = '28d'): string
+    {
+        if (isset(self::LEGACY_RANGE_MAP[$range])) {
+            $range = self::LEGACY_RANGE_MAP[$range];
+        }
+
+        return array_key_exists($range, self::RANGES) ? $range : $default;
+    }
+
+    public function normalizeRegion(string $region): string
+    {
+        if ($region === 'all') {
+            return 'all';
+        }
+
+        return in_array($region, $this->availableRegions(), true) ? $region : 'all';
+    }
+
+    public function normalizeDayType(string $dayType): string
+    {
+        return array_key_exists($dayType, self::DAY_TYPES) ? $dayType : 'all';
+    }
+
+    public function normalizeMealPeriod(string $mealPeriod): string
+    {
+        return array_key_exists($mealPeriod, self::MEAL_PERIODS) ? $mealPeriod : 'all';
+    }
+
+    public function normalizeMode(string $mode): string
+    {
+        return array_key_exists($mode, self::LEADERBOARD_MODES) ? $mode : 'busiest';
+    }
+
     /**
-     * Build the full analytics payload for the dashboard.
+     * Build the full analytics payload for the overview dashboard.
      *
      * @return array<string, mixed>
      */
     public function getDashboard(
-        string $range = '30d',
+        string $range = '28d',
         string $region = 'all',
         string $dayType = 'all',
         string $mealPeriod = 'all',
@@ -87,12 +135,13 @@ class StoreAnalyticsService
         string $trendBreakdown = 'overall',
         string $mode = 'busiest',
     ): array {
-        $range = array_key_exists($range, self::RANGES) ? $range : '30d';
-        $dayType = array_key_exists($dayType, self::DAY_TYPES) ? $dayType : 'all';
-        $mealPeriod = array_key_exists($mealPeriod, self::MEAL_PERIODS) ? $mealPeriod : 'all';
+        $range = $this->normalizeRange($range);
+        $region = $this->normalizeRegion($region);
+        $dayType = $this->normalizeDayType($dayType);
+        $mealPeriod = $this->normalizeMealPeriod($mealPeriod);
         $trendMetric = in_array($trendMetric, ['wait_group', 'wait_time', 'cutoff'], true) ? $trendMetric : 'wait_group';
-        $trendBreakdown = in_array($trendBreakdown, ['overall', 'region'], true) ? $trendBreakdown : 'overall';
-        $mode = array_key_exists($mode, self::LEADERBOARD_MODES) ? $mode : 'busiest';
+        $trendBreakdown = $region === 'all' && in_array($trendBreakdown, ['overall', 'region'], true) ? $trendBreakdown : 'overall';
+        $mode = $this->normalizeMode($mode);
 
         $bounds = $this->resolveDataBounds();
 
@@ -101,35 +150,30 @@ class StoreAnalyticsService
                 'has_data' => false,
                 'meta' => [],
                 'kpis' => [],
-                'trend' => ['granularity' => 'day', 'labels' => [], 'series' => []],
+                'trend' => ['granularity' => 'day', 'metric' => $trendMetric, 'breakdown' => 'overall', 'labels' => [], 'series' => []],
                 'leaderboard' => [],
                 'hall_of_fame' => null,
             ];
         }
 
         $window = $this->resolveWindow($range, $bounds['earliest'], $bounds['latest'], $compare);
-        $cacheKey = sprintf(
-            'analytics:dashboard:v1:%s:%s:%s:%s:%d:%s:%s:%s:%s',
+
+        $baseCacheKey = sprintf(
+            'analytics:dashboard-base:v2:%s:%s:%s:%s:%d:%s',
             $bounds['latest']->toDateString(),
             $range,
             $region,
             $dayType,
             $window['compare'] ? 1 : 0,
             $mealPeriod,
-            $trendMetric,
-            $trendBreakdown,
-            $mode,
         );
 
-        return Cache::remember($cacheKey, 600, function () use (
+        $base = Cache::remember($baseCacheKey, 600, function () use (
             $bounds,
             $window,
             $region,
             $dayType,
             $mealPeriod,
-            $trendMetric,
-            $trendBreakdown,
-            $mode,
         ): array {
             [$wgCol, $wtCol] = $this->mealColumns($mealPeriod);
 
@@ -138,7 +182,7 @@ class StoreAnalyticsService
                 ->get(['id', 'name', 'region'])
                 ->keyBy('id');
 
-            $storeIds = $stores->keys()->all();
+            $storeIds = $stores->keys()->map(fn ($id): int => (int) $id)->all();
 
             $currentKpi = $this->aggregatePeriodSummary(
                 $window['current_start'],
@@ -160,58 +204,103 @@ class StoreAnalyticsService
                 )
                 : null;
 
-            $leaderboard = $this->buildLeaderboard(
+            $unsortedRows = $this->buildBaseLeaderboardRows(
                 $stores,
                 $window,
                 $dayType,
                 $wgCol,
                 $wtCol,
-                $mode,
             );
 
-            $trend = $this->buildTrend(
-                $window,
-                $region,
-                $storeIds,
-                $dayType,
-                $wgCol,
-                $wtCol,
-                $trendMetric,
-                $trendBreakdown,
-            );
-
-            $kpis = $this->formatKpis($currentKpi, $previousKpi, $leaderboard);
+            $kpis = $this->formatKpis($currentKpi, $previousKpi, $unsortedRows);
 
             return [
-                'has_data' => true,
                 'meta' => [
                     'current_start' => $window['current_start']->toDateString(),
                     'current_end' => $window['current_end']->toDateString(),
-                    'previous_start' => $window['previous_start']?->toDateString(),
-                    'previous_end' => $window['previous_end']?->toDateString(),
+                    'previous_start' => $window['compare'] ? $window['previous_start']?->toDateString() : null,
+                    'previous_end' => $window['compare'] ? $window['previous_end']?->toDateString() : null,
                     'earliest_date' => $bounds['earliest']->toDateString(),
                     'latest_date' => $bounds['latest']->toDateString(),
                     'compare' => $window['compare'],
                     'granularity' => $window['granularity'],
                     'samples_in_range' => (int) ($currentKpi->total_samples ?? 0),
                     'store_count' => $stores->count(),
+                    'meal_period' => $mealPeriod,
                 ],
                 'kpis' => $kpis,
-                'trend' => $trend,
-                'leaderboard' => $leaderboard,
-                'hall_of_fame' => $this->getHallOfFame(),
+                'rows' => $unsortedRows,
+                'store_ids' => $storeIds,
             ];
         });
+
+        $leaderboard = $this->rankLeaderboardRows($base['rows'], $mode, $window['compare']);
+
+        $trendCacheKey = sprintf(
+            'analytics:dashboard-trend:v2:%s:%s:%s:%s:%d:%s:%s:%s',
+            $bounds['latest']->toDateString(),
+            $range,
+            $region,
+            $dayType,
+            $window['compare'] ? 1 : 0,
+            $mealPeriod,
+            $trendMetric,
+            $trendBreakdown,
+        );
+
+        $trend = Cache::remember($trendCacheKey, 600, function () use (
+            $window,
+            $region,
+            $base,
+            $dayType,
+            $mealPeriod,
+            $trendMetric,
+            $trendBreakdown,
+        ): array {
+            [$wgCol, $wtCol] = $this->mealColumns($mealPeriod);
+
+            return $this->buildTrend(
+                $window,
+                $region,
+                $base['store_ids'],
+                $dayType,
+                $wgCol,
+                $wtCol,
+                $trendMetric,
+                $trendBreakdown,
+            );
+        });
+
+        return [
+            'has_data' => true,
+            'meta' => $base['meta'],
+            'kpis' => $base['kpis'],
+            'trend' => $trend,
+            'leaderboard' => $leaderboard,
+            'hall_of_fame' => $this->getHallOfFame(),
+        ];
     }
 
     /**
+     * Resolve earliest and latest completed active dates in store_daily_stats.
+     * Excludes an in-progress today before closing hour (22:00) so partial-day data doesn't skew averages.
+     *
      * @return null|array{earliest: CarbonImmutable, latest: CarbonImmutable}
      */
     public function resolveDataBounds(): ?array
     {
-        return Cache::remember('analytics:data-bounds', 300, function (): ?array {
-            $activeRow = StoreDailyStat::query()
-                ->where('peak_wait_group', '>', 0)
+        $today = now()->toDateString();
+        $excludeToday = now()->hour < self::CLOSING_HOUR;
+        $cacheKey = 'analytics:data-bounds:v2:'.$today.':'.($excludeToday ? 'pre' : 'post');
+
+        return Cache::remember($cacheKey, 300, function () use ($today, $excludeToday): ?array {
+            $query = StoreDailyStat::query()->where('peak_wait_group', '>', 0);
+
+            if ($excludeToday) {
+                $query->where('stat_date', '!=', $today);
+            }
+
+            $activeRow = $query
                 ->selectRaw('MIN(stat_date) as min_date, MAX(stat_date) as max_date')
                 ->first();
 
@@ -222,17 +311,132 @@ class StoreAnalyticsService
                 ];
             }
 
-            $row = StoreDailyStat::query()
+            $fallbackRow = StoreDailyStat::query()
+                ->where('peak_wait_group', '>', 0)
                 ->selectRaw('MIN(stat_date) as min_date, MAX(stat_date) as max_date')
                 ->first();
 
-            if ($row === null || $row->min_date === null || $row->max_date === null) {
+            if ($fallbackRow === null || $fallbackRow->min_date === null || $fallbackRow->max_date === null) {
                 return null;
             }
 
             return [
-                'earliest' => CarbonImmutable::parse($row->min_date)->startOfDay(),
-                'latest' => CarbonImmutable::parse($row->max_date)->startOfDay(),
+                'earliest' => CarbonImmutable::parse($fallbackRow->min_date)->startOfDay(),
+                'latest' => CarbonImmutable::parse($fallbackRow->max_date)->startOfDay(),
+            ];
+        });
+    }
+
+    /**
+     * Shared window resolver so both overview leaderboard and branch analytics use identical date bounds.
+     *
+     * @return array{
+     *     current_start: CarbonImmutable,
+     *     current_end: CarbonImmutable,
+     *     previous_start: ?CarbonImmutable,
+     *     previous_end: ?CarbonImmutable,
+     *     compare: bool,
+     *     granularity: string,
+     *     window_days: int
+     * }
+     */
+    public function resolveWindow(
+        string $range,
+        CarbonImmutable $earliest,
+        CarbonImmutable $latest,
+        bool $compare,
+    ): array {
+        $range = $this->normalizeRange($range);
+        $days = self::RANGES[$range]['days'];
+
+        if ($days === null) {
+            $totalDays = (int) $earliest->diffInDays($latest) + 1;
+
+            return [
+                'current_start' => $earliest,
+                'current_end' => $latest,
+                'previous_start' => null,
+                'previous_end' => null,
+                'compare' => false,
+                'granularity' => 'month',
+                'window_days' => $totalDays,
+            ];
+        }
+
+        $currentEnd = $latest;
+        $currentStart = $currentEnd->subDays($days - 1);
+        if ($currentStart->lessThan($earliest)) {
+            $currentStart = $earliest;
+        }
+
+        $actualDays = (int) $currentStart->diffInDays($currentEnd) + 1;
+        $previousEnd = $currentStart->subDay();
+        $previousStart = $previousEnd->subDays($actualDays - 1);
+
+        $hasPrevious = $previousEnd->greaterThanOrEqualTo($earliest);
+        $granularity = match (true) {
+            $days <= 91 => 'day',
+            $days <= 364 => 'week',
+            default => 'month',
+        };
+
+        return [
+            'current_start' => $currentStart,
+            'current_end' => $currentEnd,
+            'previous_start' => $hasPrevious ? $previousStart : null,
+            'previous_end' => $hasPrevious ? $previousEnd : null,
+            'compare' => $compare && $hasPrevious,
+            'granularity' => $granularity,
+            'window_days' => $actualDays,
+        ];
+    }
+
+    /**
+     * Shared period ranking across all active HK stores using identical rounding and tie-breakers.
+     *
+     * @return array{ranks: array<int, int>, total: int}
+     */
+    public function computePeriodRankings(
+        CarbonImmutable $start,
+        CarbonImmutable $end,
+        string $dayType = 'all',
+        string $mealPeriod = 'all',
+    ): array {
+        $cacheKey = sprintf(
+            'analytics:period-ranks:v2:%s:%s:%s:%s',
+            $start->toDateString(),
+            $end->toDateString(),
+            $dayType,
+            $mealPeriod,
+        );
+
+        return Cache::remember($cacheKey, 600, function () use ($start, $end, $dayType, $mealPeriod): array {
+            [$wgCol, $wtCol] = $this->mealColumns($mealPeriod);
+            $storeIds = Store::query()->pluck('id')->map(fn ($id): int => (int) $id)->all();
+
+            $stats = $this->aggregateByStore($start, $end, $storeIds, $dayType, $wgCol, $wtCol);
+
+            $entries = [];
+            foreach ($stats as $storeId => $row) {
+                $entries[] = [
+                    'store_id' => (int) $storeId,
+                    'avg_wait_group' => $row->avg_wait_group !== null ? round((float) $row->avg_wait_group, 1) : null,
+                    'avg_wait_time' => $row->avg_wait_time !== null ? round((float) $row->avg_wait_time, 1) : null,
+                ];
+            }
+
+            usort($entries, fn (array $a, array $b): int => $this->compareNullableDesc($a['avg_wait_group'], $b['avg_wait_group'])
+                ?: $this->compareNullableDesc($a['avg_wait_time'], $b['avg_wait_time'])
+                ?: $a['store_id'] <=> $b['store_id']);
+
+            $ranks = [];
+            foreach ($entries as $idx => $entry) {
+                $ranks[$entry['store_id']] = $idx + 1;
+            }
+
+            return [
+                'ranks' => $ranks,
+                'total' => count($entries),
             ];
         });
     }
@@ -242,8 +446,8 @@ class StoreAnalyticsService
      */
     public function getHallOfFame(): ?array
     {
-        return Cache::remember('analytics:hall-of-fame', 3600, function (): ?array {
-            $totalSamples = (int) StoreDailyStat::query()->sum('sample_count');
+        return Cache::remember('analytics:hall-of-fame:v2', 3600, function (): ?array {
+            $totalSamples = (int) StoreDailyStat::query()->where('peak_wait_group', '>', 0)->sum('sample_count');
             if ($totalSamples === 0) {
                 return null;
             }
@@ -251,16 +455,19 @@ class StoreAnalyticsService
             $stores = Store::query()->get(['id', 'name', 'region'])->keyBy('id');
 
             $highestGroup = StoreDailyStat::query()
+                ->where('peak_wait_group', '>', 0)
                 ->orderByDesc('peak_wait_group')
                 ->orderByDesc('stat_date')
                 ->first(['store_id', 'stat_date', 'peak_wait_group', 'peak_hour']);
 
             $highestTime = StoreDailyStat::query()
+                ->where('peak_wait_group', '>', 0)
                 ->orderByDesc('peak_wait_time')
                 ->orderByDesc('stat_date')
                 ->first(['store_id', 'stat_date', 'peak_wait_time']);
 
             $earliestCutoff = StoreDailyStat::query()
+                ->where('peak_wait_group', '>', 0)
                 ->whereNotNull('cutoff_minutes')
                 ->where('cutoff_minutes', '>=', self::EVENING_CUTOFF_MIN_MINUTES)
                 ->orderBy('cutoff_minutes')
@@ -268,6 +475,7 @@ class StoreAnalyticsService
                 ->first(['store_id', 'stat_date', 'cutoff_minutes']);
 
             $busiestDay = StoreDailyStat::query()
+                ->where('peak_wait_group', '>', 0)
                 ->selectRaw('stat_date, ROUND(AVG(avg_wait_group), 1) as hk_avg_wg, MAX(peak_wait_group) as max_wg')
                 ->groupBy('stat_date')
                 ->havingRaw('COUNT(*) >= 10')
@@ -276,7 +484,7 @@ class StoreAnalyticsService
 
             return [
                 'total_samples' => $totalSamples,
-                'total_daily_rows' => StoreDailyStat::query()->count(),
+                'total_daily_rows' => StoreDailyStat::query()->where('peak_wait_group', '>', 0)->count(),
                 'highest_wait_group' => $highestGroup !== null ? [
                     'store_id' => $highestGroup->store_id,
                     'store_name' => $stores->get($highestGroup->store_id)?->name ?? '#'.$highestGroup->store_id,
@@ -318,60 +526,13 @@ class StoreAnalyticsService
         return sprintf('%02d:%02d', $hours, $mins);
     }
 
-    /**
-     * @return array{
-     *     current_start: CarbonImmutable,
-     *     current_end: CarbonImmutable,
-     *     previous_start: ?CarbonImmutable,
-     *     previous_end: ?CarbonImmutable,
-     *     compare: bool,
-     *     granularity: string
-     * }
-     */
-    protected function resolveWindow(
-        string $range,
-        CarbonImmutable $earliest,
-        CarbonImmutable $latest,
-        bool $compare,
-    ): array {
-        $days = self::RANGES[$range]['days'];
-
-        if ($days === null) {
-            return [
-                'current_start' => $earliest,
-                'current_end' => $latest,
-                'previous_start' => null,
-                'previous_end' => null,
-                'compare' => false,
-                'granularity' => 'month',
-            ];
+    public static function percentDelta(?float $current, ?float $previous): ?float
+    {
+        if ($current === null || $previous === null || $previous <= 0.0) {
+            return null;
         }
 
-        $currentEnd = $latest;
-        $currentStart = $currentEnd->subDays($days - 1);
-        if ($currentStart->lessThan($earliest)) {
-            $currentStart = $earliest;
-        }
-
-        $actualDays = (int) $currentStart->diffInDays($currentEnd) + 1;
-        $previousEnd = $currentStart->subDay();
-        $previousStart = $previousEnd->subDays($actualDays - 1);
-
-        $hasPrevious = $previousEnd->greaterThanOrEqualTo($earliest);
-        $granularity = match (true) {
-            $days <= 90 => 'day',
-            $days <= 365 => 'week',
-            default => 'month',
-        };
-
-        return [
-            'current_start' => $currentStart,
-            'current_end' => $currentEnd,
-            'previous_start' => $hasPrevious ? $previousStart : null,
-            'previous_end' => $hasPrevious ? $previousEnd : null,
-            'compare' => $compare && $hasPrevious,
-            'granularity' => $granularity,
-        ];
+        return round((($current - $previous) / $previous) * 100, 1);
     }
 
     /**
@@ -397,6 +558,7 @@ class StoreAnalyticsService
         string $dayType,
     ): Builder {
         $query = StoreDailyStat::query()
+            ->where('peak_wait_group', '>', 0)
             ->whereBetween('stat_date', [$start->toDateString(), $end->toDateString()]);
 
         if ($storeIds !== []) {
@@ -434,12 +596,14 @@ class StoreAnalyticsService
                 AVG(CASE WHEN cutoff_minutes >= ? THEN cutoff_minutes ELSE NULL END) as avg_cutoff_minutes,
                 SUM(CASE WHEN cutoff_minutes BETWEEN ? AND ? THEN 1 ELSE 0 END) as early_cutoff_days,
                 SUM(CASE WHEN cutoff_minutes >= ? THEN 1 ELSE 0 END) as evening_cutoff_days,
+                SUM(CASE WHEN cutoff_minutes IS NULL OR cutoff_minutes >= ? THEN 1 ELSE 0 END) as known_evening_days,
                 COUNT(*) as store_days,
                 SUM(sample_count) as total_samples
             ", [
                 self::EVENING_CUTOFF_MIN_MINUTES,
                 self::EVENING_CUTOFF_MIN_MINUTES,
                 self::EARLY_CUTOFF_MAX_MINUTES,
+                self::EVENING_CUTOFF_MIN_MINUTES,
                 self::EVENING_CUTOFF_MIN_MINUTES,
             ])
             ->first();
@@ -450,15 +614,14 @@ class StoreAnalyticsService
      * @param  array<string, mixed>  $window
      * @return list<array<string, mixed>>
      */
-    protected function buildLeaderboard(
+    protected function buildBaseLeaderboardRows(
         Collection $stores,
         array $window,
         string $dayType,
         string $wgCol,
         string $wtCol,
-        string $mode,
     ): array {
-        $storeIds = $stores->keys()->all();
+        $storeIds = $stores->keys()->map(fn ($id): int => (int) $id)->all();
         if ($storeIds === []) {
             return [];
         }
@@ -472,7 +635,7 @@ class StoreAnalyticsService
             $wtCol,
         );
 
-        $previousStats = $window['previous_start'] !== null && $window['previous_end'] !== null
+        $previousStats = $window['compare'] && $window['previous_start'] !== null && $window['previous_end'] !== null
             ? $this->aggregateByStore(
                 $window['previous_start'],
                 $window['previous_end'],
@@ -491,25 +654,33 @@ class StoreAnalyticsService
             $wgCol,
         );
 
+        $minCutoffSample = $window['window_days'] <= 7 ? 2 : 5;
         $rows = [];
+
         foreach ($currentStats as $storeId => $stat) {
             $store = $stores->get((int) $storeId);
             if ($store === null) {
                 continue;
             }
 
-            $prev = $previousStats->get($storeId);
-            $avgWg = $stat->avg_wait_group !== null ? round((float) $stat->avg_wait_group, 1) : 0.0;
+            $prev = $window['compare'] ? $previousStats->get($storeId) : null;
+            $avgWg = $stat->avg_wait_group !== null ? round((float) $stat->avg_wait_group, 1) : null;
             $prevAvgWg = $prev?->avg_wait_group !== null ? round((float) $prev->avg_wait_group, 1) : null;
-            $avgWt = $stat->avg_wait_time !== null ? round((float) $stat->avg_wait_time, 1) : 0.0;
+            $avgWt = $stat->avg_wait_time !== null ? round((float) $stat->avg_wait_time, 1) : null;
             $prevAvgWt = $prev?->avg_wait_time !== null ? round((float) $prev->avg_wait_time, 1) : null;
             $avgCutoff = $stat->avg_cutoff_minutes !== null ? round((float) $stat->avg_cutoff_minutes, 1) : null;
             $prevAvgCutoff = $prev?->avg_cutoff_minutes !== null ? round((float) $prev->avg_cutoff_minutes, 1) : null;
+
             $daysTracked = (int) $stat->days_tracked;
             $eveningCutoffDays = (int) $stat->evening_cutoff_days;
             $earlyCutoffDays = (int) $stat->early_cutoff_days;
+            $knownEveningDays = (int) $stat->known_evening_days;
 
-            $minsPerGroup = $avgWg >= 1.0 ? round($avgWt / $avgWg, 2) : null;
+            $cutoffFreqRate = $knownEveningDays > 0 ? round(($eveningCutoffDays / $knownEveningDays) * 100, 1) : null;
+            $earlyCutoffRate = $knownEveningDays > 0 ? round(($earlyCutoffDays / $knownEveningDays) * 100, 1) : null;
+            $cutoffLowSample = $avgCutoff !== null && ($eveningCutoffDays < $minCutoffSample || ($cutoffFreqRate !== null && $cutoffFreqRate < 10.0));
+
+            $minsPerGroup = ($avgWg !== null && $avgWg >= 1.0 && $avgWt !== null) ? round($avgWt / $avgWg, 2) : null;
             $prevMinsPerGroup = ($prevAvgWg !== null && $prevAvgWg >= 1.0 && $prevAvgWt !== null)
                 ? round($prevAvgWt / $prevAvgWg, 2)
                 : null;
@@ -521,28 +692,39 @@ class StoreAnalyticsService
                 'days_tracked' => $daysTracked,
                 'avg_wait_group' => $avgWg,
                 'prev_avg_wait_group' => $prevAvgWg,
-                'wait_group_delta_pct' => $this->percentDelta($avgWg, $prevAvgWg),
+                'wait_group_delta_pct' => $window['compare'] ? self::percentDelta($avgWg, $prevAvgWg) : null,
                 'peak_wait_group' => (int) $stat->peak_wait_group,
                 'avg_wait_time' => $avgWt,
                 'prev_avg_wait_time' => $prevAvgWt,
-                'wait_time_delta_pct' => $this->percentDelta($avgWt, $prevAvgWt),
+                'wait_time_delta_pct' => $window['compare'] ? self::percentDelta($avgWt, $prevAvgWt) : null,
                 'quick_wait_rate' => $stat->quick_wait_rate !== null ? round((float) $stat->quick_wait_rate, 1) : null,
                 'avg_cutoff_minutes' => $avgCutoff,
                 'prev_avg_cutoff_minutes' => $prevAvgCutoff,
                 'avg_cutoff_formatted' => self::formatMinutes($avgCutoff),
-                'cutoff_delta_minutes' => ($avgCutoff !== null && $prevAvgCutoff !== null)
+                'cutoff_delta_minutes' => ($window['compare'] && $avgCutoff !== null && $prevAvgCutoff !== null)
                     ? (int) round($avgCutoff - $prevAvgCutoff)
                     : null,
                 'evening_cutoff_days' => $eveningCutoffDays,
-                'early_cutoff_rate' => $daysTracked > 0 ? round(($earlyCutoffDays / $daysTracked) * 100, 1) : 0.0,
-                'cutoff_frequency_rate' => $daysTracked > 0 ? round(($eveningCutoffDays / $daysTracked) * 100, 1) : 0.0,
+                'known_evening_days' => $knownEveningDays,
+                'early_cutoff_rate' => $earlyCutoffRate,
+                'cutoff_frequency_rate' => $cutoffFreqRate,
+                'cutoff_low_sample' => $cutoffLowSample,
                 'mins_per_group' => $minsPerGroup,
                 'prev_mins_per_group' => $prevMinsPerGroup,
                 'sparkline' => $sparklines[$storeId] ?? [],
             ];
         }
 
-        $previousRanks = $this->computePreviousRanks($rows, $mode);
+        return $rows;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     * @return list<array<string, mixed>>
+     */
+    protected function rankLeaderboardRows(array $rows, string $mode, bool $compare): array
+    {
+        $previousRanks = $compare ? $this->computePreviousRanks($rows, $mode) : [];
 
         usort($rows, fn (array $a, array $b): int => $this->compareLeaderboardRows($a, $b, $mode));
 
@@ -551,7 +733,7 @@ class StoreAnalyticsService
             $prevRank = $previousRanks[$row['store_id']] ?? null;
             $row['rank'] = $rank;
             $row['previous_rank'] = $prevRank;
-            $row['rank_change'] = $prevRank !== null ? ($prevRank - $rank) : null;
+            $row['rank_change'] = ($compare && $prevRank !== null) ? ($prevRank - $rank) : null;
         }
         unset($row);
 
@@ -580,12 +762,14 @@ class StoreAnalyticsService
                 AVG(quick_wait_rate) as quick_wait_rate,
                 AVG(CASE WHEN cutoff_minutes >= ? THEN cutoff_minutes ELSE NULL END) as avg_cutoff_minutes,
                 SUM(CASE WHEN cutoff_minutes >= ? THEN 1 ELSE 0 END) as evening_cutoff_days,
-                SUM(CASE WHEN cutoff_minutes BETWEEN ? AND ? THEN 1 ELSE 0 END) as early_cutoff_days
+                SUM(CASE WHEN cutoff_minutes BETWEEN ? AND ? THEN 1 ELSE 0 END) as early_cutoff_days,
+                SUM(CASE WHEN cutoff_minutes IS NULL OR cutoff_minutes >= ? THEN 1 ELSE 0 END) as known_evening_days
             ", [
                 self::EVENING_CUTOFF_MIN_MINUTES,
                 self::EVENING_CUTOFF_MIN_MINUTES,
                 self::EVENING_CUTOFF_MIN_MINUTES,
                 self::EARLY_CUTOFF_MAX_MINUTES,
+                self::EVENING_CUTOFF_MIN_MINUTES,
             ])
             ->groupBy('store_id')
             ->get()
@@ -654,7 +838,7 @@ class StoreAnalyticsService
             return match ($mode) {
                 'busiest' => $row['prev_avg_wait_group'] !== null,
                 'fastest' => $row['prev_avg_wait_time'] !== null,
-                'cutoff' => $row['prev_avg_cutoff_minutes'] !== null,
+                'cutoff' => $row['prev_avg_cutoff_minutes'] !== null && ! $row['cutoff_low_sample'],
                 'efficiency' => $row['prev_mins_per_group'] !== null,
                 default => false,
             };
@@ -662,10 +846,15 @@ class StoreAnalyticsService
 
         usort($eligible, function (array $a, array $b) use ($mode): int {
             return match ($mode) {
-                'busiest' => $b['prev_avg_wait_group'] <=> $a['prev_avg_wait_group'],
-                'fastest' => $a['prev_avg_wait_time'] <=> $b['prev_avg_wait_time'],
-                'cutoff' => $a['prev_avg_cutoff_minutes'] <=> $b['prev_avg_cutoff_minutes'],
-                'efficiency' => $a['prev_mins_per_group'] <=> $b['prev_mins_per_group'],
+                'busiest' => $b['prev_avg_wait_group'] <=> $a['prev_avg_wait_group']
+                    ?: $this->compareNullableDesc($a['prev_avg_wait_time'], $b['prev_avg_wait_time'])
+                    ?: $a['store_id'] <=> $b['store_id'],
+                'fastest' => $a['prev_avg_wait_time'] <=> $b['prev_avg_wait_time']
+                    ?: $a['store_id'] <=> $b['store_id'],
+                'cutoff' => $a['prev_avg_cutoff_minutes'] <=> $b['prev_avg_cutoff_minutes']
+                    ?: $a['store_id'] <=> $b['store_id'],
+                'efficiency' => $a['prev_mins_per_group'] <=> $b['prev_mins_per_group']
+                    ?: $a['store_id'] <=> $b['store_id'],
                 default => 0,
             };
         });
@@ -685,17 +874,40 @@ class StoreAnalyticsService
     protected function compareLeaderboardRows(array $a, array $b, string $mode): int
     {
         return match ($mode) {
-            'fastest' => $a['avg_wait_time'] <=> $b['avg_wait_time']
-                ?: ($b['quick_wait_rate'] ?? -1) <=> ($a['quick_wait_rate'] ?? -1),
-            'cutoff' => $this->compareNullableAsc($a['avg_cutoff_minutes'], $b['avg_cutoff_minutes'])
-                ?: $b['evening_cutoff_days'] <=> $a['evening_cutoff_days'],
+            'fastest' => $this->compareNullableAsc($a['avg_wait_time'], $b['avg_wait_time'])
+                ?: $this->compareNullableDesc($a['quick_wait_rate'], $b['quick_wait_rate'])
+                ?: $a['store_id'] <=> $b['store_id'],
+            'cutoff' => $this->compareCutoffRows($a, $b),
             'trending' => $this->compareNullableDesc($a['wait_group_delta_pct'], $b['wait_group_delta_pct'])
-                ?: $b['avg_wait_group'] <=> $a['avg_wait_group'],
+                ?: $this->compareNullableDesc($a['avg_wait_group'], $b['avg_wait_group'])
+                ?: $a['store_id'] <=> $b['store_id'],
             'efficiency' => $this->compareNullableAsc($a['mins_per_group'], $b['mins_per_group'])
-                ?: $b['avg_wait_group'] <=> $a['avg_wait_group'],
-            default => $b['avg_wait_group'] <=> $a['avg_wait_group']
-                ?: $b['avg_wait_time'] <=> $a['avg_wait_time'],
+                ?: $this->compareNullableDesc($a['avg_wait_group'], $b['avg_wait_group'])
+                ?: $a['store_id'] <=> $b['store_id'],
+            default => $this->compareNullableDesc($a['avg_wait_group'], $b['avg_wait_group'])
+                ?: $this->compareNullableDesc($a['avg_wait_time'], $b['avg_wait_time'])
+                ?: $a['store_id'] <=> $b['store_id'],
         };
+    }
+
+    /**
+     * Qualified cutoff stores rank first by earliest cutoff time; low-sample stores rank after; null cutoffs last.
+     *
+     * @param  array<string, mixed>  $a
+     * @param  array<string, mixed>  $b
+     */
+    protected function compareCutoffRows(array $a, array $b): int
+    {
+        $tierA = $a['avg_cutoff_minutes'] === null ? 2 : ($a['cutoff_low_sample'] ? 1 : 0);
+        $tierB = $b['avg_cutoff_minutes'] === null ? 2 : ($b['cutoff_low_sample'] ? 1 : 0);
+
+        if ($tierA !== $tierB) {
+            return $tierA <=> $tierB;
+        }
+
+        return $this->compareNullableAsc($a['avg_cutoff_minutes'], $b['avg_cutoff_minutes'])
+            ?: $b['evening_cutoff_days'] <=> $a['evening_cutoff_days']
+            ?: $a['store_id'] <=> $b['store_id'];
     }
 
     protected function compareNullableAsc(?float $a, ?float $b): int
@@ -750,18 +962,20 @@ class StoreAnalyticsService
             default => "ROUND(AVG({$wgCol}), 1)",
         };
 
-        $bucketExpr = match ($granularity) {
-            'month' => "DATE_FORMAT(stat_date, '%Y-%m')",
-            'week' => "DATE_FORMAT(DATE_SUB(stat_date, INTERVAL WEEKDAY(stat_date) DAY), '%Y-%m-%d')",
-            default => 'stat_date',
-        };
-
         if ($trendBreakdown === 'region' && $region === 'all') {
-            return $this->buildRegionalTrend($window, $dayType, $metricExpr, $bucketExpr, $trendMetric);
+            return $this->buildRegionalTrend($window, $dayType, $metricExpr, $trendMetric);
+        }
+
+        if ($granularity === 'day') {
+            return $this->buildDailyAlignedTrend($window, $storeIds, $dayType, $metricExpr, $trendMetric);
+        }
+
+        if ($granularity === 'week') {
+            return $this->buildWeeklyAlignedTrend($window, $storeIds, $dayType, $metricExpr, $trendMetric);
         }
 
         $currentPoints = $this->baseQuery($window['current_start'], $window['current_end'], $storeIds, $dayType)
-            ->selectRaw("{$bucketExpr} as bucket, {$metricExpr} as metric_value")
+            ->selectRaw("DATE_FORMAT(stat_date, '%Y-%m') as bucket, {$metricExpr} as metric_value")
             ->groupBy('bucket')
             ->orderBy('bucket')
             ->get();
@@ -769,40 +983,145 @@ class StoreAnalyticsService
         $labels = [];
         $currentData = [];
         foreach ($currentPoints as $point) {
-            $labels[] = $this->formatBucketLabel((string) $point->bucket, $granularity);
+            $labels[] = (string) $point->bucket;
             $currentData[] = $point->metric_value !== null ? (float) $point->metric_value : null;
         }
 
-        $series = [
-            [
-                'name' => '今期',
-                'data' => $currentData,
+        return [
+            'granularity' => 'month',
+            'metric' => $trendMetric,
+            'breakdown' => 'overall',
+            'labels' => $labels,
+            'series' => [
+                ['name' => '今期', 'data' => $currentData],
             ],
         ];
+    }
 
-        if ($window['compare'] && $window['previous_start'] !== null && $window['previous_end'] !== null) {
-            $previousPoints = $this->baseQuery($window['previous_start'], $window['previous_end'], $storeIds, $dayType)
-                ->selectRaw("{$bucketExpr} as bucket, {$metricExpr} as metric_value")
-                ->groupBy('bucket')
-                ->orderBy('bucket')
-                ->get()
-                ->values();
+    /**
+     * Align daily trend points strictly by date offset so missing days never shift the previous-period line.
+     *
+     * @param  array<string, mixed>  $window
+     * @param  list<int>  $storeIds
+     * @return array{granularity: string, metric: string, breakdown: string, labels: list<string>, series: list<array<string, mixed>>}
+     */
+    protected function buildDailyAlignedTrend(
+        array $window,
+        array $storeIds,
+        string $dayType,
+        string $metricExpr,
+        string $trendMetric,
+    ): array {
+        $currentRows = $this->baseQuery($window['current_start'], $window['current_end'], $storeIds, $dayType)
+            ->selectRaw("stat_date, {$metricExpr} as metric_value")
+            ->groupBy('stat_date')
+            ->pluck('metric_value', 'stat_date')
+            ->all();
 
-            $prevData = [];
-            $count = count($labels);
-            for ($i = 0; $i < $count; $i++) {
-                $val = $previousPoints->get($i)?->metric_value;
-                $prevData[] = $val !== null ? (float) $val : null;
+        $previousRows = ($window['compare'] && $window['previous_start'] !== null && $window['previous_end'] !== null)
+            ? $this->baseQuery($window['previous_start'], $window['previous_end'], $storeIds, $dayType)
+                ->selectRaw("stat_date, {$metricExpr} as metric_value")
+                ->groupBy('stat_date')
+                ->pluck('metric_value', 'stat_date')
+                ->all()
+            : [];
+
+        $offsetDays = (int) $window['window_days'];
+        $labels = [];
+        $currentData = [];
+        $previousData = [];
+
+        $cursor = $window['current_start'];
+        while ($cursor->lessThanOrEqualTo($window['current_end'])) {
+            $dow = $cursor->dayOfWeek;
+            $matchesDayType = match ($dayType) {
+                'weekday' => $dow >= 1 && $dow <= 5,
+                'weekend' => $dow === 0 || $dow === 6,
+                default => true,
+            };
+
+            if ($matchesDayType) {
+                $curKey = $cursor->toDateString();
+                $prevKey = $cursor->subDays($offsetDays)->toDateString();
+
+                $labels[] = $cursor->format('m/d');
+                $currentData[] = isset($currentRows[$curKey]) && $currentRows[$curKey] !== null ? (float) $currentRows[$curKey] : null;
+                $previousData[] = isset($previousRows[$prevKey]) && $previousRows[$prevKey] !== null ? (float) $previousRows[$prevKey] : null;
             }
 
-            $series[] = [
-                'name' => '上期對比',
-                'data' => $prevData,
-            ];
+            $cursor = $cursor->addDay();
+        }
+
+        $series = [
+            ['name' => '今期', 'data' => $currentData],
+        ];
+
+        if ($window['compare']) {
+            $series[] = ['name' => '上期對比', 'data' => $previousData];
         }
 
         return [
-            'granularity' => $granularity,
+            'granularity' => 'day',
+            'metric' => $trendMetric,
+            'breakdown' => 'overall',
+            'labels' => $labels,
+            'series' => $series,
+        ];
+    }
+
+    /**
+     * Bucket weekly trends into exact 7-day blocks starting from current_start (zero partial first week).
+     *
+     * @param  array<string, mixed>  $window
+     * @param  list<int>  $storeIds
+     * @return array{granularity: string, metric: string, breakdown: string, labels: list<string>, series: list<array<string, mixed>>}
+     */
+    protected function buildWeeklyAlignedTrend(
+        array $window,
+        array $storeIds,
+        string $dayType,
+        string $metricExpr,
+        string $trendMetric,
+    ): array {
+        $startStr = $window['current_start']->toDateString();
+        $currentRows = $this->baseQuery($window['current_start'], $window['current_end'], $storeIds, $dayType)
+            ->selectRaw("FLOOR(DATEDIFF(stat_date, ?) / 7) as week_idx, {$metricExpr} as metric_value", [$startStr])
+            ->groupBy('week_idx')
+            ->pluck('metric_value', 'week_idx')
+            ->all();
+
+        $previousRows = [];
+        if ($window['compare'] && $window['previous_start'] !== null && $window['previous_end'] !== null) {
+            $prevStartStr = $window['previous_start']->toDateString();
+            $previousRows = $this->baseQuery($window['previous_start'], $window['previous_end'], $storeIds, $dayType)
+                ->selectRaw("FLOOR(DATEDIFF(stat_date, ?) / 7) as week_idx, {$metricExpr} as metric_value", [$prevStartStr])
+                ->groupBy('week_idx')
+                ->pluck('metric_value', 'week_idx')
+                ->all();
+        }
+
+        $totalWeeks = (int) ceil($window['window_days'] / 7);
+        $labels = [];
+        $currentData = [];
+        $previousData = [];
+
+        for ($w = 0; $w < $totalWeeks; $w++) {
+            $weekStart = $window['current_start']->addDays($w * 7);
+            $labels[] = $weekStart->format('y/m/d');
+            $currentData[] = isset($currentRows[$w]) && $currentRows[$w] !== null ? (float) $currentRows[$w] : null;
+            $previousData[] = isset($previousRows[$w]) && $previousRows[$w] !== null ? (float) $previousRows[$w] : null;
+        }
+
+        $series = [
+            ['name' => '今期', 'data' => $currentData],
+        ];
+
+        if ($window['compare']) {
+            $series[] = ['name' => '上期對比', 'data' => $previousData];
+        }
+
+        return [
+            'granularity' => 'week',
             'metric' => $trendMetric,
             'breakdown' => 'overall',
             'labels' => $labels,
@@ -818,14 +1137,16 @@ class StoreAnalyticsService
         array $window,
         string $dayType,
         string $metricExpr,
-        string $bucketExpr,
         string $trendMetric,
     ): array {
         $granularity = $window['granularity'];
+        $startStr = $window['current_start']->toDateString();
+
         $query = StoreDailyStat::query()
             ->join('stores', 'stores.id', '=', 'store_daily_stats.store_id')
+            ->where('store_daily_stats.peak_wait_group', '>', 0)
             ->whereBetween('store_daily_stats.stat_date', [
-                $window['current_start']->toDateString(),
+                $startStr,
                 $window['current_end']->toDateString(),
             ]);
 
@@ -835,14 +1156,26 @@ class StoreAnalyticsService
             $query->whereIn('store_daily_stats.day_of_week', [0, 6]);
         }
 
-        $rows = $query
-            ->selectRaw("stores.region, {$bucketExpr} as bucket, {$metricExpr} as metric_value")
-            ->groupBy('stores.region', 'bucket')
-            ->orderBy('bucket')
-            ->get();
+        if ($granularity === 'week') {
+            $rows = $query
+                ->selectRaw("stores.region, FLOOR(DATEDIFF(store_daily_stats.stat_date, ?) / 7) as bucket, {$metricExpr} as metric_value", [$startStr])
+                ->groupBy('stores.region', 'bucket')
+                ->orderBy('bucket')
+                ->get();
+        } else {
+            $bucketExpr = $granularity === 'month'
+                ? "DATE_FORMAT(store_daily_stats.stat_date, '%Y-%m')"
+                : 'store_daily_stats.stat_date';
+
+            $rows = $query
+                ->selectRaw("stores.region, {$bucketExpr} as bucket, {$metricExpr} as metric_value")
+                ->groupBy('stores.region', 'bucket')
+                ->orderBy('bucket')
+                ->get();
+        }
 
         $buckets = $rows->pluck('bucket')->unique()->sort()->values()->all();
-        $regions = ['香港島', '九龍', '新界'];
+        $regions = $this->availableRegions();
 
         $lookup = [];
         foreach ($rows as $row) {
@@ -861,29 +1194,24 @@ class StoreAnalyticsService
             ];
         }
 
+        $labels = array_map(function ($bucket) use ($granularity, $window): string {
+            if ($granularity === 'week') {
+                return $window['current_start']->addDays(((int) $bucket) * 7)->format('y/m/d');
+            }
+            if ($granularity === 'month') {
+                return (string) $bucket;
+            }
+
+            return CarbonImmutable::parse((string) $bucket)->format('m/d');
+        }, $buckets);
+
         return [
             'granularity' => $granularity,
             'metric' => $trendMetric,
             'breakdown' => 'region',
-            'labels' => array_map(
-                fn (string $b): string => $this->formatBucketLabel($b, $granularity),
-                $buckets,
-            ),
+            'labels' => $labels,
             'series' => $series,
         ];
-    }
-
-    protected function formatBucketLabel(string $bucket, string $granularity): string
-    {
-        if ($granularity === 'month') {
-            return $bucket;
-        }
-
-        $date = CarbonImmutable::parse($bucket);
-
-        return $granularity === 'week'
-            ? $date->format('y/m/d')
-            : $date->format('m/d');
     }
 
     /**
@@ -901,13 +1229,19 @@ class StoreAnalyticsService
         $avgCutoff = $current?->avg_cutoff_minutes !== null ? round((float) $current->avg_cutoff_minutes, 1) : null;
         $prevAvgCutoff = $previous?->avg_cutoff_minutes !== null ? round((float) $previous->avg_cutoff_minutes, 1) : null;
 
-        $storeDays = (int) ($current?->store_days ?? 0);
-        $earlyCutoffRate = $storeDays > 0
-            ? round(((int) ($current?->early_cutoff_days ?? 0) / $storeDays) * 100, 1)
-            : 0.0;
+        $knownEveningDays = (int) ($current?->known_evening_days ?? 0);
+        $earlyCutoffRate = $knownEveningDays > 0
+            ? round(((int) ($current?->early_cutoff_days ?? 0) / $knownEveningDays) * 100, 1)
+            : null;
 
-        $busiest = collect($leaderboard)->sortByDesc('avg_wait_group')->first();
-        $easiest = collect($leaderboard)->sortBy('avg_wait_time')->first();
+        $busiest = collect($leaderboard)
+            ->filter(fn (array $row): bool => $row['avg_wait_group'] !== null)
+            ->sortByDesc('avg_wait_group')
+            ->first();
+        $easiest = collect($leaderboard)
+            ->filter(fn (array $row): bool => $row['avg_wait_time'] !== null)
+            ->sortBy('avg_wait_time')
+            ->first();
         $rising = collect($leaderboard)
             ->filter(fn (array $row): bool => $row['wait_group_delta_pct'] !== null && $row['days_tracked'] >= 3)
             ->sortByDesc('wait_group_delta_pct')
@@ -917,13 +1251,13 @@ class StoreAnalyticsService
             'avg_wait_group' => [
                 'value' => $avgWg,
                 'previous' => $prevAvgWg,
-                'delta_pct' => $this->percentDelta($avgWg, $prevAvgWg),
+                'delta_pct' => self::percentDelta($avgWg, $prevAvgWg),
                 'peak_value' => (int) ($current?->peak_wait_group ?? 0),
             ],
             'avg_wait_time' => [
                 'value' => $avgWt,
                 'previous' => $prevAvgWt,
-                'delta_pct' => $this->percentDelta($avgWt, $prevAvgWt),
+                'delta_pct' => self::percentDelta($avgWt, $prevAvgWt),
                 'quick_wait_rate' => $current?->quick_wait_rate !== null ? round((float) $current->quick_wait_rate, 1) : null,
             ],
             'avg_cutoff' => [
@@ -956,14 +1290,5 @@ class StoreAnalyticsService
                 ] : null,
             ],
         ];
-    }
-
-    protected function percentDelta(float $current, ?float $previous): ?float
-    {
-        if ($previous === null || $previous <= 0.0) {
-            return null;
-        }
-
-        return round((($current - $previous) / $previous) * 100, 1);
     }
 }

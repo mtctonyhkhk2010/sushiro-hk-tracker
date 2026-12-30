@@ -7,6 +7,7 @@ use App\Models\Store;
 use App\Models\StoreDailyStat;
 use App\Models\StoreHourlyStat;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Http;
 use MatanYadaev\EloquentSpatial\Objects\Point;
 
 uses(DatabaseTransactions::class);
@@ -27,44 +28,40 @@ function createAggregationTestStore(int $remoteId, string $name = '測試分店'
     ]);
 }
 
-it('aggregates raw records and valid cutoffs into hourly and daily rollup tables', function () {
+function insertTestRecord(int $storeId, string $timestamp, int $waitGroup, int $waitTime): void
+{
+    $record = new Record([
+        'store_id' => $storeId,
+        'wait_group' => $waitGroup,
+        'wait_time' => $waitTime,
+    ]);
+    $record->created_at = $timestamp;
+    $record->updated_at = $timestamp;
+    $record->save();
+}
+
+it('aggregates raw records and prioritizes evening cutoffs into hourly and daily rollup tables', function () {
     $store = createAggregationTestStore(990001, '旺角測試店');
     $targetDate = '2031-05-10'; // Saturday (day_of_week = 6)
 
-    $insertRecord = static function (int $storeId, string $timestamp, int $waitGroup, int $waitTime): void {
-        $record = new Record([
-            'store_id' => $storeId,
-            'wait_group' => $waitGroup,
-            'wait_time' => $waitTime,
-        ]);
-        $record->created_at = $timestamp;
-        $record->updated_at = $timestamp;
-        $record->save();
-    };
-
     // Lunch hour 12:00 (2 samples, both <= 15 min)
-    $insertRecord($store->id, "{$targetDate} 12:00:00", 10, 10);
-    $insertRecord($store->id, "{$targetDate} 12:30:00", 20, 14);
+    insertTestRecord($store->id, "{$targetDate} 12:00:00", 10, 10);
+    insertTestRecord($store->id, "{$targetDate} 12:30:00", 20, 14);
 
     // Tea hour 15:00 (1 sample, <= 15 min)
-    $insertRecord($store->id, "{$targetDate} 15:15:00", 6, 8);
+    insertTestRecord($store->id, "{$targetDate} 15:15:00", 6, 8);
 
     // Dinner hour 19:00 (2 samples, neither <= 15 min)
-    $insertRecord($store->id, "{$targetDate} 19:00:00", 80, 70);
-    $insertRecord($store->id, "{$targetDate} 19:30:00", 100, 90);
+    insertTestRecord($store->id, "{$targetDate} 19:00:00", 80, 70);
+    insertTestRecord($store->id, "{$targetDate} 19:30:00", 100, 90);
 
     // Outside operating window (09:00) — captured in hourly, excluded from daily operating average
-    $insertRecord($store->id, "{$targetDate} 09:00:00", 0, 0);
+    insertTestRecord($store->id, "{$targetDate} 09:00:00", 0, 0);
 
-    // Pre-open cutoff noise (09:30) should be ignored, valid evening cutoff (19:45) kept
-    Statistic::create([
-        'store_id' => $store->id,
-        'cutoff' => "{$targetDate} 09:30:00",
-    ]);
-    Statistic::create([
-        'store_id' => $store->id,
-        'cutoff' => "{$targetDate} 19:45:00",
-    ]);
+    // Pre-open (09:30), midday (12:40), and evening (19:45) cutoffs: evening cutoff takes priority
+    Statistic::create(['store_id' => $store->id, 'cutoff' => "{$targetDate} 09:30:00"]);
+    Statistic::create(['store_id' => $store->id, 'cutoff' => "{$targetDate} 12:40:00"]);
+    Statistic::create(['store_id' => $store->id, 'cutoff' => "{$targetDate} 19:45:00"]);
 
     $this->artisan('app:aggregate-store-stats', [
         '--from' => $targetDate,
@@ -97,42 +94,119 @@ it('aggregates raw records and valid cutoffs into hourly and daily rollup tables
         ->and($daily->day_of_week)->toBe(6)
         ->and($daily->active_hours)->toBe(3)
         ->and($daily->sample_count)->toBe(5)
-        // Equal-weight mean of hourly averages: (15 + 6 + 90) / 3 = 37.0
         ->and($daily->avg_wait_group)->toBe(37.0)
         ->and($daily->peak_wait_group)->toBe(100)
         ->and($daily->peak_hour)->toBe(19)
         ->and($daily->lunch_avg_wait_group)->toBe(15.0)
         ->and($daily->tea_avg_wait_group)->toBe(6.0)
         ->and($daily->dinner_avg_wait_group)->toBe(90.0)
-        // 3 of 5 operating-hour samples had wait_time <= 15
         ->and($daily->quick_wait_rate)->toBe(60.0)
         ->and($daily->cutoff_time)->toBe('19:45:00')
         ->and($daily->cutoff_minutes)->toBe(1185);
 });
 
-it('is idempotent when re-running aggregation on the same date range', function () {
+it('replaces stale rows cleanly on re-aggregation and supports multi-chunk ranges', function () {
     $store = createAggregationTestStore(990002, '沙田測試店', '新界');
-    $targetDate = '2031-05-11';
 
-    $record = new Record([
+    // Span 40 days (> 31-day chunk size)
+    insertTestRecord($store->id, '2031-05-01 18:15:00', 40, 35);
+    insertTestRecord($store->id, '2031-06-05 19:15:00', 60, 50);
+
+    // Seed a stale hourly row for an hour with no raw record
+    StoreHourlyStat::create([
         'store_id' => $store->id,
-        'wait_group' => 40,
-        'wait_time' => 35,
+        'stat_date' => '2031-05-01',
+        'hour' => 13,
+        'day_of_week' => 4,
+        'sample_count' => 1,
+        'avg_wait_group' => 99,
+        'max_wait_group' => 99,
+        'avg_wait_time' => 99,
+        'max_wait_time' => 99,
+        'quick_wait_count' => 0,
     ]);
-    $record->created_at = "{$targetDate} 18:15:00";
-    $record->updated_at = "{$targetDate} 18:15:00";
-    $record->save();
 
     $this->artisan('app:aggregate-store-stats', [
-        '--from' => $targetDate,
-        '--to' => $targetDate,
+        '--from' => '2031-05-01',
+        '--to' => '2031-06-10',
     ])->assertSuccessful();
+
+    // Stale hour 13 row must be removed, both chunks aggregated
+    expect(StoreHourlyStat::query()->where('store_id', $store->id)->whereDate('stat_date', '2031-05-01')->pluck('hour')->all())->toBe([18])
+        ->and(StoreDailyStat::query()->where('store_id', $store->id)->whereBetween('stat_date', ['2031-05-01', '2031-06-10'])->count())->toBe(2);
+});
+
+it('validates command arguments cleanly without throwing raw exceptions', function () {
+    $this->artisan('app:aggregate-store-stats', [
+        '--all' => true,
+        '--from' => '2031-05-01',
+    ])->assertFailed();
 
     $this->artisan('app:aggregate-store-stats', [
-        '--from' => $targetDate,
-        '--to' => $targetDate,
-    ])->assertSuccessful();
+        '--from' => 'not-a-date',
+    ])->assertFailed();
 
-    expect(StoreHourlyStat::query()->where('store_id', $store->id)->whereDate('stat_date', $targetDate)->count())->toBe(1)
-        ->and(StoreDailyStat::query()->where('store_id', $store->id)->whereDate('stat_date', $targetDate)->count())->toBe(1);
+    $this->artisan('app:aggregate-store-stats', [
+        '--from' => '2031-05-10',
+        '--to' => '2031-05-01',
+    ])->assertFailed();
+
+    $this->artisan('app:aggregate-store-stats', [
+        '--from' => '2031-05-01',
+        '--to' => '2031-05-01',
+        '--db-timezone' => 'INVALID',
+    ])->assertFailed();
+});
+
+it('records evening cutoff even when an earlier midday OFF row already exists for the day', function () {
+    config([
+        'services.sushiro.base_url' => 'https://crm.example.test/api/2.0/',
+        'services.sushiro.region' => 'HK',
+        'services.sushiro.guid' => 'test-client-guid',
+    ]);
+
+    Http::preventStrayRequests();
+
+    $store = createAggregationTestStore(990003, '銅鑼灣測試店', '香港島');
+
+    // Simulate an earlier midday pause at 12:30
+    $this->travelTo(now()->setDate(2031, 5, 10)->setTime(12, 30, 0));
+    Statistic::create([
+        'store_id' => $store->id,
+        'cutoff' => '2031-05-10 12:30:00',
+    ]);
+
+    // Later at 19:40, ticketing goes OFF for the evening
+    $this->travelTo(now()->setDate(2031, 5, 10)->setTime(19, 40, 0));
+
+    Http::fake([
+        'crm.example.test/api/2.0/info/storelist*' => Http::response([[
+            'id' => 990003,
+            'name' => '銅鑼灣測試店',
+            'storeStatus' => 'OPEN',
+            'waitingGroup' => 50,
+            'wait' => 45,
+            'localTicketingStatus' => 'OFF',
+        ]]),
+        'crm.example.test/api/2.0/remote/groupqueues*' => Http::response([
+            'mixedQueue' => ['101', '102'],
+        ]),
+    ]);
+
+    $this->artisan('app:get-stores-group-queues')->assertSuccessful();
+    // Running again at 19:41 should NOT duplicate the evening cutoff
+    $this->travelTo(now()->setDate(2031, 5, 10)->setTime(19, 41, 0));
+    $this->artisan('app:get-stores-group-queues')->assertSuccessful();
+
+    $cutoffs = Statistic::query()
+        ->where('store_id', $store->id)
+        ->whereDate('cutoff', '2031-05-10')
+        ->orderBy('cutoff')
+        ->pluck('cutoff')
+        ->all();
+
+    expect($cutoffs)->toBe([
+        '2031-05-10 12:30:00',
+        '2031-05-10 19:40:00',
+    ]);
 });

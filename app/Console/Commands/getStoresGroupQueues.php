@@ -92,13 +92,31 @@ class getStoresGroupQueues extends Command
                 ]);
             }
 
-            // store cutoff and no cutoff record
-            if ($target_store['localTicketingStatus'] === 'OFF'
-                && ! Statistic::where('store_id', $store->id)->where('created_at', 'like', now()->toDateString().'%')->exists()) {
-                Statistic::create([
-                    'store_id' => $store->id,
-                    'cutoff' => now(),
-                ]);
+            if ($target_store['localTicketingStatus'] === 'OFF') {
+                $now = now();
+                $today = $now->toDateString();
+
+                if ($now->hour >= 17) {
+                    $hasEveningCutoff = Statistic::query()
+                        ->where('store_id', $store->id)
+                        ->whereBetween('cutoff', ["{$today} 17:00:00", "{$today} 23:59:59"])
+                        ->exists();
+
+                    if (! $hasEveningCutoff) {
+                        Statistic::create([
+                            'store_id' => $store->id,
+                            'cutoff' => $now,
+                        ]);
+                    }
+                } elseif (! Statistic::query()
+                    ->where('store_id', $store->id)
+                    ->whereBetween('cutoff', ["{$today} 00:00:00", "{$today} 23:59:59"])
+                    ->exists()) {
+                    Statistic::create([
+                        'store_id' => $store->id,
+                        'cutoff' => $now,
+                    ]);
+                }
             }
         }
 
