@@ -278,3 +278,67 @@ it('dispatches trend chart updates with accurate payloads when metric, breakdown
         ->call('setTrendBreakdown', 'region')
         ->assertDispatched('analytics-trend-updated', fn (string $name, array $params): bool => ($params['trend']['breakdown'] ?? null) === 'region');
 });
+
+it('filters hall of fame records by year and sanitizes invalid year parameters', function () {
+    $storeA = createAnalyticsTestStore(991021, '紀錄旺角店', '九龍');
+    $storeB = createAnalyticsTestStore(991022, '紀錄荃灣店', '新界');
+
+    StoreDailyStat::create([
+        'store_id' => $storeA->id,
+        'stat_date' => '2030-08-15',
+        'day_of_week' => 4,
+        'sample_count' => 40,
+        'active_hours' => 11,
+        'avg_wait_group' => 120.0,
+        'peak_wait_group' => 980,
+        'peak_hour' => 19,
+        'avg_wait_time' => 110.0,
+        'peak_wait_time' => 1600,
+        'quick_wait_rate' => 10.0,
+        'cutoff_time' => '18:10:00',
+        'cutoff_minutes' => 1090,
+    ]);
+
+    StoreDailyStat::create([
+        'store_id' => $storeB->id,
+        'stat_date' => '2031-08-15',
+        'day_of_week' => 5,
+        'sample_count' => 40,
+        'active_hours' => 11,
+        'avg_wait_group' => 95.0,
+        'peak_wait_group' => 840,
+        'peak_hour' => 13,
+        'avg_wait_time' => 90.0,
+        'peak_wait_time' => 1500,
+        'quick_wait_rate' => 15.0,
+        'cutoff_time' => '17:50:00',
+        'cutoff_minutes' => 1070,
+    ]);
+
+    // Invalid year sanitizes to 'all'
+    Livewire::withQueryParams(['hofYear' => '9999'])
+        ->test(ShowStatistic::class)
+        ->assertSet('hofYear', 'all');
+
+    $component = Livewire::test(ShowStatistic::class);
+
+    // Filter to 2030 -> shows storeA (980)
+    $component->call('setHofYear', '2030')
+        ->assertSet('hofYear', '2030')
+        ->assertSee('2030 年紀錄');
+
+    $hof2030 = $component->instance()->hallOfFame();
+    expect($hof2030['year'])->toBe('2030')
+        ->and($hof2030['highest_wait_group']['store_id'])->toBe($storeA->id)
+        ->and($hof2030['highest_wait_group']['value'])->toBe(980);
+
+    // Filter to 2031 -> shows storeB (840)
+    $component->call('setHofYear', '2031')
+        ->assertSet('hofYear', '2031')
+        ->assertSee('2031 年紀錄');
+
+    $hof2031 = $component->instance()->hallOfFame();
+    expect($hof2031['year'])->toBe('2031')
+        ->and($hof2031['highest_wait_group']['store_id'])->toBe($storeB->id)
+        ->and($hof2031['highest_wait_group']['value'])->toBe(840);
+});

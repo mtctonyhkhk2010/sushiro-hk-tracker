@@ -4,7 +4,8 @@
     $meta = $dashboard['meta'] ?? [];
     $kpis = $dashboard['kpis'] ?? [];
     $trend = $dashboard['trend'] ?? ['labels' => [], 'series' => [], 'metric' => 'wait_group', 'breakdown' => 'overall'];
-    $hallOfFame = $dashboard['hall_of_fame'] ?? null;
+    $hallOfFame = $this->hallOfFame;
+    $hofYears = $this->hallOfFameYears;
     $rows = $this->filteredLeaderboard;
     $effectiveCompare = $meta['compare'] ?? false;
 
@@ -598,21 +599,46 @@
             </div>
         </div>
 
-        {{-- All-Time Hall of Fame --}}
+        {{-- Hall of Fame (Filterable by Year) --}}
         @if($hallOfFame)
             <div class="card border border-base-300/70 bg-base-100 shadow-sm">
                 <div class="card-body gap-3 p-4">
-                    <div class="flex items-center justify-between">
-                        <h2 class="text-base font-bold sm:text-lg">🏆 歷史之最 (全期紀錄)</h2>
-                        <span class="text-xs text-base-content/60 tabular-nums">
-                            累計 {{ number_format($hallOfFame['total_samples']) }} 筆營業紀錄 · {{ number_format($hallOfFame['total_daily_rows']) }} 店日
-                        </span>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 class="text-base font-bold sm:text-lg">
+                                🏆 歷史之最 ({{ $hofYear === 'all' ? '全期紀錄' : $hofYear.' 年紀錄' }})
+                            </h2>
+                            <p class="text-xs text-base-content/60 tabular-nums">
+                                累計 {{ number_format($hallOfFame['total_samples']) }} 筆營業紀錄 · {{ number_format($hallOfFame['total_daily_rows']) }} 店日
+                            </p>
+                        </div>
+
+                        @if(count($hofYears) > 1)
+                            <div class="join flex-wrap" role="group" aria-label="歷史之最年份篩選">
+                                <button
+                                    type="button"
+                                    wire:click="setHofYear('all')"
+                                    class="btn join-item btn-xs {{ $hofYear === 'all' ? 'btn-primary' : 'btn-ghost border border-base-300' }}"
+                                >
+                                    全部
+                                </button>
+                                @foreach($hofYears as $yearOption)
+                                    <button
+                                        type="button"
+                                        wire:click="setHofYear('{{ $yearOption }}')"
+                                        class="btn join-item btn-xs tabular-nums {{ $hofYear === (string) $yearOption ? 'btn-primary' : 'btn-ghost border border-base-300' }}"
+                                    >
+                                        {{ $yearOption }}
+                                    </button>
+                                @endforeach
+                            </div>
+                        @endif
                     </div>
 
                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         @if($hallOfFame['highest_wait_group'])
                             <a wire:navigate href="{{ route('statistic.store', $hallOfFame['highest_wait_group']['store_id']) }}" class="rounded-box border border-base-300/70 bg-base-200/40 p-3 transition hover:border-primary/50">
-                                <div class="text-xs text-base-content/60">歷史最高排隊組數</div>
+                                <div class="text-xs text-base-content/60">最高排隊組數</div>
                                 <div class="mt-1 text-xl font-bold tabular-nums text-error">{{ number_format($hallOfFame['highest_wait_group']['value']) }} 組</div>
                                 <div class="mt-0.5 text-xs font-medium">{{ $hallOfFame['highest_wait_group']['store_name'] }}</div>
                                 <div class="text-[11px] text-base-content/50 tabular-nums">
@@ -626,7 +652,7 @@
 
                         @if($hallOfFame['highest_wait_time'])
                             <a wire:navigate href="{{ route('statistic.store', $hallOfFame['highest_wait_time']['store_id']) }}" class="rounded-box border border-base-300/70 bg-base-200/40 p-3 transition hover:border-primary/50">
-                                <div class="text-xs text-base-content/60">歷史最長輪候時間</div>
+                                <div class="text-xs text-base-content/60">最長輪候時間</div>
                                 <div class="mt-1 text-xl font-bold tabular-nums text-warning">{{ number_format($hallOfFame['highest_wait_time']['value']) }} 分鐘</div>
                                 <div class="mt-0.5 text-xs font-medium">{{ $hallOfFame['highest_wait_time']['store_name'] }}</div>
                                 <div class="text-[11px] text-base-content/50 tabular-nums">{{ $hallOfFame['highest_wait_time']['stat_date'] }}</div>

@@ -443,40 +443,90 @@ class StoreAnalyticsService
     }
 
     /**
+     * @return list<int>
+     */
+    public function availableHallOfFameYears(): array
+    {
+        return Cache::remember('analytics:hall-of-fame-years:v1', 3600, function (): array {
+            $query = StoreDailyStat::query()->where('peak_wait_group', '>', 0);
+
+            if (now()->hour < self::CLOSING_HOUR) {
+                $query->where('stat_date', '!=', now()->toDateString());
+            }
+
+            return $query
+                ->selectRaw('DISTINCT YEAR(stat_date) as stat_year')
+                ->orderByDesc('stat_year')
+                ->pluck('stat_year')
+                ->map(fn ($year): int => (int) $year)
+                ->values()
+                ->all();
+        });
+    }
+
+    public function normalizeHallOfFameYear(string $year): string
+    {
+        if ($year === 'all') {
+            return 'all';
+        }
+
+        if (! ctype_digit($year)) {
+            return 'all';
+        }
+
+        return in_array((int) $year, $this->availableHallOfFameYears(), true) ? $year : 'all';
+    }
+
+    /**
      * @return null|array<string, mixed>
      */
-    public function getHallOfFame(): ?array
+    public function getHallOfFame(string $year = 'all'): ?array
     {
-        return Cache::remember('analytics:hall-of-fame:v2', 3600, function (): ?array {
-            $totalSamples = (int) StoreDailyStat::query()->where('peak_wait_group', '>', 0)->sum('sample_count');
+        $year = $this->normalizeHallOfFameYear($year);
+        $today = now()->toDateString();
+        $excludeToday = now()->hour < self::CLOSING_HOUR;
+        $cacheKey = sprintf('analytics:hall-of-fame:v3:%s:%s:%s', $year, $today, $excludeToday ? 'pre' : 'post');
+
+        return Cache::remember($cacheKey, 3600, function () use ($year, $today, $excludeToday): ?array {
+            $scoped = function () use ($year, $today, $excludeToday): Builder {
+                $query = StoreDailyStat::query()->where('peak_wait_group', '>', 0);
+
+                if ($excludeToday) {
+                    $query->where('stat_date', '!=', $today);
+                }
+
+                if ($year !== 'all') {
+                    $query->whereBetween('stat_date', ["{$year}-01-01", "{$year}-12-31"]);
+                }
+
+                return $query;
+            };
+
+            $totalSamples = (int) $scoped()->sum('sample_count');
             if ($totalSamples === 0) {
                 return null;
             }
 
             $stores = Store::query()->get(['id', 'name', 'region'])->keyBy('id');
 
-            $highestGroup = StoreDailyStat::query()
-                ->where('peak_wait_group', '>', 0)
+            $highestGroup = $scoped()
                 ->orderByDesc('peak_wait_group')
                 ->orderByDesc('stat_date')
                 ->first(['store_id', 'stat_date', 'peak_wait_group', 'peak_hour']);
 
-            $highestTime = StoreDailyStat::query()
-                ->where('peak_wait_group', '>', 0)
+            $highestTime = $scoped()
                 ->orderByDesc('peak_wait_time')
                 ->orderByDesc('stat_date')
                 ->first(['store_id', 'stat_date', 'peak_wait_time']);
 
-            $earliestCutoff = StoreDailyStat::query()
-                ->where('peak_wait_group', '>', 0)
+            $earliestCutoff = $scoped()
                 ->whereNotNull('cutoff_minutes')
                 ->where('cutoff_minutes', '>=', self::EVENING_CUTOFF_MIN_MINUTES)
                 ->orderBy('cutoff_minutes')
                 ->orderByDesc('stat_date')
                 ->first(['store_id', 'stat_date', 'cutoff_minutes']);
 
-            $busiestDay = StoreDailyStat::query()
-                ->where('peak_wait_group', '>', 0)
+            $busiestDay = $scoped()
                 ->selectRaw('stat_date, ROUND(AVG(avg_wait_group), 1) as hk_avg_wg, MAX(peak_wait_group) as max_wg')
                 ->groupBy('stat_date')
                 ->havingRaw('COUNT(*) >= 10')
@@ -484,8 +534,9 @@ class StoreAnalyticsService
                 ->first();
 
             return [
+                'year' => $year,
                 'total_samples' => $totalSamples,
-                'total_daily_rows' => StoreDailyStat::query()->where('peak_wait_group', '>', 0)->count(),
+                'total_daily_rows' => $scoped()->count(),
                 'highest_wait_group' => $highestGroup !== null ? [
                     'store_id' => $highestGroup->store_id,
                     'store_name' => $stores->get($highestGroup->store_id)?->name ?? '#'.$highestGroup->store_id,

@@ -36,6 +36,9 @@ class ShowStatistic extends Component
     #[Url(except: 'busiest')]
     public string $mode = 'busiest';
 
+    #[Url(except: 'all')]
+    public string $hofYear = 'all';
+
     public string $search = '';
 
     public ?string $sortColumn = null;
@@ -55,6 +58,13 @@ class ShowStatistic extends Component
         $this->trendBreakdown = ($this->region === 'all' && in_array($this->trendBreakdown, ['overall', 'region'], true))
             ? $this->trendBreakdown
             : 'overall';
+        $this->hofYear = $analytics->normalizeHallOfFameYear($this->hofYear);
+    }
+
+    public function setHofYear(string $year): void
+    {
+        $this->hofYear = app(StoreAnalyticsService::class)->normalizeHallOfFameYear($year);
+        unset($this->hallOfFame);
     }
 
     public function setRange(string $range): void
@@ -157,6 +167,24 @@ class ShowStatistic extends Component
     public function regions(): array
     {
         return app(StoreAnalyticsService::class)->availableRegions();
+    }
+
+    /**
+     * @return list<int>
+     */
+    #[Computed]
+    public function hallOfFameYears(): array
+    {
+        return app(StoreAnalyticsService::class)->availableHallOfFameYears();
+    }
+
+    /**
+     * @return null|array<string, mixed>
+     */
+    #[Computed]
+    public function hallOfFame(): ?array
+    {
+        return app(StoreAnalyticsService::class)->getHallOfFame($this->hofYear);
     }
 
     /**
